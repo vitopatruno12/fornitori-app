@@ -10,7 +10,8 @@
     "dev:frontend": "cd frontend && npm run dev",
     "dev:frontend:wait": "wait-on -t 120000 http-get://127.0.0.1:8004/health && npm run dev:frontend",
     "dev:backend": "cd backend && .\\\\.venv\\\\Scripts\\\\uvicorn.exe app.main:app --reload --reload-exclude .venv --host 127.0.0.1 --port 8004",
-    "dev:backend-nest": "cd backend-nest && npm run start:dev"
+    "dev:backend-nest": "cd backend-nest && npm run start:dev",
+    "mobile": "npm --prefix mobile start"
   },
   "devDependencies": {
     "concurrently": "^9.0.0",
