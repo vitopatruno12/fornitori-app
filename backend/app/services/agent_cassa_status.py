@@ -6,7 +6,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -15,6 +15,14 @@ from sqlalchemy.orm import Session
 _DEFAULT_OK_SEC = 15 * 60
 # Giallo: ritardo / problemi comunicazione (oltre ok, sotto stale)
 _DEFAULT_STALE_SEC = 45 * 60
+
+_MODEL_LABELS = {
+    "model-1": "La Risacca",
+    "model-2": "Mani in Pasta (Via Abba)",
+    "model-3": "Le Mucche Volanti (Via Lattea)",
+    "model-4": "Mani in Pasta (Via Zanardelli)",
+    "model-5": "Gazza Ladra",
+}
 
 
 def _heartbeat_path() -> Path:
@@ -43,6 +51,13 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
+def _normalize_model_id(value: Any) -> Optional[str]:
+    mid = str(value or "").strip()
+    if mid in _MODEL_LABELS:
+        return mid
+    return None
+
+
 def touch_agent_heartbeat(*, source: str = "ingest", meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Registra contatto riuscito dell'agent (o sync GDB server).
 
@@ -50,10 +65,24 @@ def touch_agent_heartbeat(*, source: str = "ingest", meta: Optional[Dict[str, An
     loggiamo e restituiamo comunque il payload in memoria.
     """
     now = datetime.now(timezone.utc)
+    meta_payload = dict(meta or {})
+    model_id = _normalize_model_id(meta_payload.get("model_id"))
+    prev = read_agent_heartbeat()
+    last_by_model: Dict[str, Any] = {}
+    if isinstance(prev.get("last_by_model"), dict):
+        last_by_model = dict(prev.get("last_by_model") or {})
+    if model_id:
+        last_by_model[model_id] = {
+            "at": now.isoformat(),
+            "source": str(source or "ingest")[:64],
+            "label": _MODEL_LABELS.get(model_id, model_id),
+        }
+        meta_payload["model_id"] = model_id
     payload: Dict[str, Any] = {
         "last_agent_at": now.isoformat(),
         "source": str(source or "ingest")[:64],
-        "meta": meta or {},
+        "meta": meta_payload,
+        "last_by_model": last_by_model,
     }
     path = _heartbeat_path()
     try:
@@ -90,6 +119,42 @@ def _latest_receipt_created_at(db: Optional[Session]) -> Optional[datetime]:
         return None
 
 
+def _last_receipt_by_model(db: Optional[Session]) -> List[Dict[str, Any]]:
+    if db is None:
+        return []
+    try:
+        from ..models.pos_receipt import PosReceipt
+
+        rows = (
+            db.query(
+                PosReceipt.model_id,
+                func.max(PosReceipt.created_at),
+                func.max(PosReceipt.receipt_at),
+                func.count(PosReceipt.id),
+            )
+            .group_by(PosReceipt.model_id)
+            .all()
+        )
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    for mid_raw, created_at, receipt_at, count in rows:
+        mid = _normalize_model_id(mid_raw) or (str(mid_raw or "").strip() or "unknown")
+        created = _parse_iso(created_at)
+        receipt = _parse_iso(receipt_at)
+        out.append(
+            {
+                "model_id": mid,
+                "label": _MODEL_LABELS.get(mid, mid),
+                "last_created_at": created.isoformat() if created else None,
+                "last_receipt_at": receipt.isoformat() if receipt else None,
+                "receipts": int(count or 0),
+            }
+        )
+    out.sort(key=lambda r: r.get("last_created_at") or "", reverse=True)
+    return out
+
+
 def resolve_agent_light(*, age_sec: Optional[float], ok_sec: int, stale_sec: int) -> str:
     if age_sec is None:
         return "red"
@@ -111,6 +176,8 @@ def agent_cassa_status(db: Optional[Session] = None) -> Dict[str, Any]:
     hb = read_agent_heartbeat()
     last_hb = _parse_iso(hb.get("last_agent_at"))
     last_receipt = _latest_receipt_created_at(db)
+    meta = hb.get("meta") if isinstance(hb.get("meta"), dict) else {}
+    heartbeat_model_id = _normalize_model_id((meta or {}).get("model_id"))
 
     # Contatto = heartbeat file, altrimenti fallback su ultimo scontrino inserito (agent vecchio).
     last_contact = last_hb or last_receipt
@@ -128,6 +195,25 @@ def agent_cassa_status(db: Optional[Session] = None) -> Dict[str, Any]:
         "red": "Fermo — agent non contatta ATLAS (PC cassa spento o agent fermo)",
     }
 
+    last_by_model_raw = hb.get("last_by_model") if isinstance(hb.get("last_by_model"), dict) else {}
+    last_by_model = []
+    for mid, slot in (last_by_model_raw or {}).items():
+        if not isinstance(slot, dict):
+            continue
+        at = _parse_iso(slot.get("at"))
+        age = int(max(0.0, (now - at).total_seconds())) if at else None
+        last_by_model.append(
+            {
+                "model_id": mid,
+                "label": slot.get("label") or _MODEL_LABELS.get(mid, mid),
+                "at": at.isoformat() if at else None,
+                "source": slot.get("source"),
+                "age_sec": age,
+                "light": resolve_agent_light(age_sec=float(age) if age is not None else None, ok_sec=ok_sec, stale_sec=stale_sec),
+            }
+        )
+    last_by_model.sort(key=lambda r: r.get("at") or "", reverse=True)
+
     return {
         "agent_light": light,
         "agent_label": labels[light],
@@ -139,4 +225,8 @@ def agent_cassa_status(db: Optional[Session] = None) -> Dict[str, Any]:
         "ok_sec": ok_sec,
         "stale_sec": stale_sec,
         "heartbeat_source": hb.get("source"),
+        "heartbeat_model_id": heartbeat_model_id,
+        "heartbeat_model_label": _MODEL_LABELS.get(heartbeat_model_id or "", None),
+        "last_by_model": last_by_model,
+        "last_receipt_by_model": _last_receipt_by_model(db),
     }

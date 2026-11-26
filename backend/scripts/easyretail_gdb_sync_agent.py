@@ -225,10 +225,12 @@ def _post_ingest(api: str, token: str, model_id: str | None, receipts: list[dict
         return resp.read().decode("utf-8", errors="replace")
 
 
-def _post_agent_ping(api: str, token: str) -> str:
+def _post_agent_ping(api: str, token: str, model_id: str | None = None) -> str:
+    payload = {"model_id": model_id} if model_id else {}
+    data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"{api}/pos-receipts/agent-ping",
-        data=b"{}",
+        data=data,
         method="POST",
         headers={
             "Content-Type": "application/json",
@@ -573,9 +575,9 @@ def main() -> int:
     serialized = [_serialize_receipt(r) for r in rows]
     try:
         if not serialized:
-            ping_body = _post_agent_ping(api, token)
+            ping_body = _post_agent_ping(api, token, model_id)
             print(
-                f"OK fetched=0 with_payment=0 "
+                f"OK fetched=0 with_payment=0 model={model_id} "
                 f"mode={(meta.get('payment_schema') or {}).get('mode')} "
                 f"table={meta.get('table')} (nessuno scontrino) ping={ping_body}",
                 flush=True,

@@ -3,7 +3,7 @@ import os
 from datetime import date
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -211,14 +211,23 @@ def ingest_pos_receipts(
         raise HTTPException(status_code=400, detail=f"Ingest fallito: {e}") from e
 
 
+class AgentPingBody(BaseModel):
+    model_id: Optional[str] = None
+
+
 @router.post("/agent-ping")
 def pos_receipts_agent_ping(
+    body: AgentPingBody = Body(default_factory=AgentPingBody),
     _: None = Depends(_require_sync_token),
 ):
     """Heartbeat agent PC cassa (anche senza scontrini nuovi)."""
     from ..services import agent_cassa_status as agent_status
 
-    payload = agent_status.touch_agent_heartbeat(source="agent-ping")
+    mid = (body.model_id or "").strip() or None
+    payload = agent_status.touch_agent_heartbeat(
+        source="agent-ping",
+        meta={"model_id": mid} if mid else {},
+    )
     return {"ok": True, **payload}
 
 
