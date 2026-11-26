@@ -622,7 +622,8 @@ def _snapshot_from_events(
         bucket_count: Dict[Tuple[int, int], int] = defaultdict(int)
         hist_days = min(93, lookback_months * 31)
         date_from_peak = today - timedelta(days=hist_days - 1)
-        peak_model = mid if mid in POS_ONLY_MODEL_IDS else POS_REVENUE_MODEL_ID
+        # Picchi sul locale scelto (Risacca/Mucche/Gazza/Zanardelli), non su Abba di default.
+        peak_model = mid if mid in POS_ONLY_MODEL_IDS or mid in ("model-1", "model-3") else POS_REVENUE_MODEL_ID
         pos_buckets = _load_pos_heatmap_buckets(date_from_peak, today, peak_model)
         today_wd_pre = today.weekday()
         for hr in BUSINESS_HOURS:
@@ -1202,7 +1203,8 @@ def get_snapshot(*, model_id: Optional[str] = None, months: int = 3, location: O
     date_from = today - timedelta(days=hist_days - 1)
     mid = _parse_model_id(model_id)
     revenue_mode = _revenue_mode_for(model_id, location)
-    if mid in POS_ONLY_MODEL_IDS:
+    # Locali EasyRetail (Risacca/Abba/Mucche): solo POS agent — non chiamare VNE (evita falsi 403/CSRF).
+    if mid in POS_ONLY_MODEL_IDS or revenue_mode == "pos":
         events, warnings = [], []
     else:
         events, warnings = _load_events(date_from=date_from, date_to=today, model_id=model_id)
@@ -1380,14 +1382,18 @@ def get_hourly_heatmap(*, months: int = 3, model_id: Optional[str] = None) -> di
     months = max(1, min(6, int(months or 3)))
     today = date.today()
     date_from = today - timedelta(days=min(93, months * 31) - 1)
-    events, warnings = _load_events(date_from=date_from, date_to=today, model_id=model_id)
+    mid = _parse_model_id(model_id)
+    revenue_mode = _revenue_mode_for(model_id)
+    if mid in POS_ONLY_MODEL_IDS or revenue_mode == "pos":
+        events, warnings = [], []
+    else:
+        events, warnings = _load_events(date_from=date_from, date_to=today, model_id=model_id)
     heat = _heatmap_from_events(events, months=months, model_id=model_id, warnings=warnings)
-    if _parse_model_id(model_id) in (None, POS_REVENUE_MODEL_ID):
+    if mid in (None, POS_REVENUE_MODEL_ID):
         heat = _apply_pos_visits(heat, date_from=date_from, date_to=today, model_id=model_id, merge=True)
     else:
         heat = _apply_pos_visits(heat, date_from=date_from, date_to=today, model_id=model_id)
 
-    mid = _parse_model_id(model_id)
     machine_models = _models()
     if mid:
         machine_models = [m for m in machine_models if m.id == mid]

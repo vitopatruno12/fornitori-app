@@ -49,10 +49,16 @@ export function AnalisiCassettoPanel({ modelId, dateFrom, dateTo, periodLabel })
       setRows([])
       return
     }
+    const code = readStoredPrimaNotaAccessCode(activity)
+    // Senza codice locale la Prima Nota risponde 403: non chiamare e non sporcare Analisi.
+    if (!code || String(code).replace(/\D/g, '').length !== 6) {
+      setRows([])
+      setError('')
+      return
+    }
     setLoading(true)
     setError('')
     try {
-      const code = readStoredPrimaNotaAccessCode(activity)
       const list = await fetchEntries({
         date_from: dateFrom,
         date_to: dateTo,
@@ -64,7 +70,12 @@ export function AnalisiCassettoPanel({ modelId, dateFrom, dateTo, periodLabel })
       setRows(filtered)
     } catch (err) {
       setRows([])
-      setError(err?.message || 'Movimenti cassetto non disponibili. Apri il locale in Prima Nota e sbloccalo.')
+      const msg = String(err?.message || '')
+      if (/403|codice locale/i.test(msg)) {
+        setError(`Locale bloccato in Prima Nota: sblocca ${localeLabel || 'il locale'} per vedere i movimenti cassetto.`)
+      } else {
+        setError(msg || 'Movimenti cassetto non disponibili. Apri il locale in Prima Nota e sbloccalo.')
+      }
     } finally {
       setLoading(false)
     }
