@@ -50,12 +50,6 @@ export function AnalisiCassettoPanel({ modelId, dateFrom, dateTo, periodLabel })
       return
     }
     const code = readStoredPrimaNotaAccessCode(activity)
-    // Senza codice locale la Prima Nota risponde 403: non chiamare e non sporcare Analisi.
-    if (!code || String(code).replace(/\D/g, '').length !== 6) {
-      setRows([])
-      setError('')
-      return
-    }
     setLoading(true)
     setError('')
     try {

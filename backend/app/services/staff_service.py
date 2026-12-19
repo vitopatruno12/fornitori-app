@@ -667,6 +667,8 @@ def _resolve_locale_access_code(
     payload: staff_schema.StaffLocalePackUpsert,
     existing: Optional[str],
 ) -> str:
+    if payload.clear_access_code:
+        return ""
     if payload.regenerate_access_code:
         return _generate_access_code()
     if payload.access_code:
@@ -678,7 +680,7 @@ def _resolve_locale_access_code(
         normalized = _normalize_access_code(existing)
         if normalized:
             return normalized
-    return _generate_access_code()
+    return ""
 
 
 def locale_pack_to_summary(row: StaffLocalePack) -> staff_schema.StaffLocalePackSummary:
@@ -951,7 +953,7 @@ def upsert_locale_pack(
     if target:
         target.members_json = members_json
         target.sections_json = sections_json
-        target.access_code = access_code
+        target.access_code = access_code or None
         _touch_updated_at(target)
         row = target
     else:
@@ -959,7 +961,7 @@ def upsert_locale_pack(
             locale_name=key,
             members_json=members_json,
             sections_json=sections_json,
-            access_code=access_code,
+            access_code=access_code or None,
         )
         db.add(row)
     db.commit()

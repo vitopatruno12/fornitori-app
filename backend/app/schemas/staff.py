@@ -286,6 +286,7 @@ class StaffLocalePackUpsert(BaseModel):
     sections: List[str] = Field(default_factory=list)
     access_code: Optional[str] = Field(None, min_length=6, max_length=6, pattern=r"^\d{6}$")
     regenerate_access_code: bool = False
+    clear_access_code: bool = False
 
     @model_validator(mode="after")
     def normalize_sections(self):

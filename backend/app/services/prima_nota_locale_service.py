@@ -19,9 +19,7 @@ logger = logging.getLogger(__name__)
 
 _table_ready = False
 
-DEFAULT_PRIMA_NOTA_ACTIVITY_ACCESS_CODES = {
-    "via_lattea": "910689",
-}
+DEFAULT_PRIMA_NOTA_ACTIVITY_ACCESS_CODES = {}
 
 RETIRED_PRIMA_NOTA_ACTIVITY_ACCESS_CODES = frozenset({"050408"})
 
@@ -86,6 +84,8 @@ def _ensure_table(db: Session) -> bool:
 
 
 def _resolve_access_code(payload: PrimaNotaLocalePackUpsert, existing: Optional[str]) -> str:
+    if payload.clear_access_code:
+        return ""
     if payload.regenerate_access_code:
         return _generate_access_code()
     if payload.access_code:
@@ -97,7 +97,7 @@ def _resolve_access_code(payload: PrimaNotaLocalePackUpsert, existing: Optional[
         normalized = _normalize_access_code(existing)
         if normalized:
             return normalized
-    return _generate_access_code()
+    return ""
 
 
 def _find_pack(db: Session, activity_slug: str) -> Optional[PrimaNotaLocalePack]:
@@ -196,10 +196,10 @@ def upsert_locale_pack(db: Session, payload: PrimaNotaLocalePackUpsert) -> Prima
     label = str(payload.label or "").strip() or (target.label if target else None)
     if target:
         target.label = label
-        target.access_code = access_code
+        target.access_code = access_code or None
         row = target
     else:
-        row = PrimaNotaLocalePack(activity_slug=slug, label=label, access_code=access_code)
+        row = PrimaNotaLocalePack(activity_slug=slug, label=label, access_code=access_code or None)
         db.add(row)
     db.commit()
     db.refresh(row)
@@ -245,3 +245,37 @@ def delete_locale_pack(
     db.delete(row)
     db.commit()
     return True
+
+
+LOCALE_CODES_CLEARED_FLAG = "locale_access_codes_cleared_v1"
+
+
+def clear_locale_access_codes_once() -> None:
+    """Toglie una sola volta i codici di Prima Nota e Personale. I salvataggi successivi non li ricreano."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS app_one_shot_flags (
+                        flag_key VARCHAR(80) PRIMARY KEY,
+                        done_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            already = conn.execute(
+                text("SELECT 1 FROM app_one_shot_flags WHERE flag_key = :flag"),
+                {"flag": LOCALE_CODES_CLEARED_FLAG},
+            ).first()
+            if already:
+                return
+            conn.execute(text("UPDATE prima_nota_locale_packs SET access_code = NULL"))
+            conn.execute(text("UPDATE staff_locale_packs SET access_code = NULL"))
+            conn.execute(
+                text("INSERT INTO app_one_shot_flags (flag_key) VALUES (:flag)"),
+                {"flag": LOCALE_CODES_CLEARED_FLAG},
+            )
+        logger.info("Codici locale rimossi da Prima Nota e Personale.")
+    except SQLAlchemyError as exc:
+        logger.warning("Rimozione codici locale non riuscita: %s", exc)

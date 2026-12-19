@@ -3073,6 +3073,30 @@ export default function StaffPage({ operatorMode = false, stationId: stationIdPr
     setLocaleAccessCode(generateLocaleAccessCode())
   }
 
+  async function handleClearLocaleCode() {
+    const localeName = normalizeLocaleName(localeStaffName)
+    if (!localeName) {
+      setError('Scegli un locale prima di togliere il codice.')
+      return
+    }
+    const ok = window.confirm(`Togliere il codice di «${localeName}»? Il locale si aprirà senza codice.`)
+    if (!ok) return
+    setError('')
+    try {
+      const code = await fetchStaffLocaleAccessCode(localeName)
+      const pack = await fetchStaffLocalePack(localeName, code || undefined)
+      await upsertStaffLocalePack(localeName, pack?.members || [], '', {
+        sections: pack?.sections || [],
+        clearAccessCode: true,
+      })
+      setLocaleAccessCode('')
+      await refreshSavedLocaleNames()
+      setSuccess(`Codice tolto da «${localeName}». Il locale si apre senza codice.`)
+    } catch (e) {
+      setError(e?.message || 'Impossibile togliere il codice.')
+    }
+  }
+
   async function collectExistingLocalePacks() {
     const existing = []
     const seenKeys = new Set()
@@ -3223,17 +3247,16 @@ export default function StaffPage({ operatorMode = false, stationId: stationIdPr
   }
 
   async function localeRequiresAccessCode(localeName) {
-    const stored = await readStoredLocaleAccessCode(localeName)
-    if (isValidLocaleAccessCode(stored)) return true
     try {
       const summaries = await fetchStaffLocalePacks()
       const target = localeNameCompareKey(localeName)
       const hit = summaries.find((row) => localeNameCompareKey(row?.locale_name) === target)
-      if (hit?.requires_access_code) return true
+      if (hit) return Boolean(hit.requires_access_code)
     } catch {
-      // server assente: se in locale non c'è codice, non richiederlo
+      // server assente: usa il codice salvato su questo dispositivo
     }
-    return false
+    const stored = await readStoredLocaleAccessCode(localeName)
+    return isValidLocaleAccessCode(stored)
   }
 
   async function verifyLocaleZoneAccess(localeName, accessCode) {
@@ -5407,6 +5430,17 @@ export default function StaffPage({ operatorMode = false, stationId: stationIdPr
                 {!operatorMode ? (
                   <button
                     type="button"
+                    className="btn btn-outline-secondary"
+                    onClick={() => void handleClearLocaleCode()}
+                    disabled={shiftBusy || loading || demoLoading || reportLoading}
+                    title="Togli il codice: il locale si apre senza le 6 cifre"
+                  >
+                    Togli codice
+                  </button>
+                ) : null}
+                {!operatorMode ? (
+                  <button
+                    type="button"
                     className="btn btn-outline-primary"
                     onClick={() => void handleCreateEmptyLocale()}
                     disabled={shiftBusy || loading || demoLoading || reportLoading}
@@ -5418,8 +5452,7 @@ export default function StaffPage({ operatorMode = false, stationId: stationIdPr
               </div>
             </div>
             <p className="staff-hub-gate-note">
-              Ogni locale salvato ha un <strong>codice a 6 cifre</strong>. Con <strong>Accedi</strong> apri la sede; con{' '}
-              <strong>Chiudi</strong> la proteggi di nuovo.
+              Se un locale ha un codice a 6 cifre, con <strong>Accedi</strong> apri la sede. Con <strong>Togli codice</strong> il locale resta aperto senza codice.
             </p>
           </section>
         </div>
@@ -5574,6 +5607,17 @@ export default function StaffPage({ operatorMode = false, stationId: stationIdPr
             title="Genera un nuovo codice da usare al prossimo salvataggio"
           >
             Genera codice
+          </button>
+          ) : null}
+          {!operatorMode ? (
+          <button
+            type="button"
+            className="btn btn-outline-secondary"
+            onClick={() => void handleClearLocaleCode()}
+            disabled={shiftBusy || loading || demoLoading || reportLoading}
+            title="Togli il codice: il locale si apre senza le 6 cifre"
+          >
+            Togli codice
           </button>
           ) : null}
           {activeLocaleSessionOpen ? (
