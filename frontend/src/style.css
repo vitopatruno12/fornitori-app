@@ -11715,6 +11715,46 @@ select.form-control {
   overflow-x: hidden !important;
 }
 
+.banca-fit-panel:has(.banca-align-grid) .workbook-grid-wrap,
+.banca-fit-panel:has(.banca-align-grid) .pagamenti-grid-wrap.excel-wrap,
+.workbook-card-nested:has(.banca-align-grid) .workbook-grid-wrap,
+.workbook-card-nested:has(.banca-align-grid) .pagamenti-grid-wrap.excel-wrap {
+  overflow-x: auto !important;
+}
+
+.workbook-grid.banca-fit-grid.banca-align-grid {
+  min-width: 100% !important;
+  width: 100%;
+  table-layout: fixed;
+}
+
+.workbook-grid.banca-align-grid th,
+.workbook-grid.banca-align-grid td,
+.workbook-grid.banca-align-grid .excel-cell {
+  white-space: nowrap;
+  word-break: normal;
+}
+
+.workbook-grid.banca-align-grid .sup-actions-col {
+  width: 6.5rem;
+  min-width: 6.5rem;
+}
+
+@media (max-width: 1100px) {
+  .workbook-grid.banca-fit-grid.banca-align-grid {
+    min-width: 1100px !important;
+    width: max-content;
+    table-layout: auto;
+  }
+
+  .workbook-grid.banca-align-grid .sup-actions-col,
+  .workbook-grid.banca-align-grid thead .sup-actions-col {
+    position: static;
+    width: 6.5rem;
+    min-width: 6.5rem;
+  }
+}
+
 .banca-estratto-doc-panel {
   background: #f3f4f6;
 }
