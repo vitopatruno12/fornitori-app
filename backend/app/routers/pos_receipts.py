@@ -202,6 +202,24 @@ def ingest_pos_receipts(
                 it["model_id"] = mid
     try:
         result = pos_receipts_service.ingest_receipt_dicts(db, items)
+        mid = str(body.model_id or "").strip()
+        if mid:
+            from ..services.paper_closing_overrides import (
+                activity_for_model_id,
+                activity_has_zero_automatic_nc,
+                apply_automatic_realign,
+            )
+
+            act = activity_for_model_id(mid)
+            if act and activity_has_zero_automatic_nc(act):
+                try:
+                    result["realigned"] = apply_automatic_realign(
+                        db,
+                        activity=act,
+                        model_id=mid,
+                    )
+                except Exception:
+                    result["realigned"] = {"ok": False}
         agent_status.touch_agent_heartbeat(
             source="ingest",
             meta={"parsed": result.get("parsed"), "model_id": body.model_id},
@@ -389,11 +407,17 @@ def ingest_lettura_daily(
     )
     if model_for_realign:
         try:
-            realigned = paper_closing_overrides.realign_automatic_paper_closings(
+            realigned = paper_closing_overrides.apply_automatic_realign(
                 db,
                 activity=act,
                 model_id=model_for_realign,
             )
+            for raw_day in realigned.get("days") or []:
+                try:
+                    force_days.append(date_cls.fromisoformat(str(raw_day)[:10]))
+                except ValueError:
+                    continue
+            force_days = sorted(set(force_days))
         except Exception as exc:
             realigned = {"ok": False, "error": str(exc)}
     if force_days:

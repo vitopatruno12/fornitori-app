@@ -100,6 +100,25 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # pylint: disable=broad-except
         _log_startup_exception("Schema check fallito (non bloccante)", e)
 
+    try:
+        from .database import SessionLocal
+        from .services.paper_closing_overrides import realign_all_automatic_paper_closings
+
+        db = SessionLocal()
+        try:
+            realigned = realign_all_automatic_paper_closings(db)
+            logger.info(
+                "Letture automatiche riallineate agli scontrini: %s",
+                realigned.get("updated"),
+            )
+        finally:
+            db.close()
+    except Exception as e:  # pylint: disable=broad-except
+        _log_startup_exception(
+            "Riallineamento letture automatiche fallito (non bloccante)",
+            e,
+        )
+
     sync_task = None
     try:
         from .services.easyretail_gdb_service import gdb_config_from_env

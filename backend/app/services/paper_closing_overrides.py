@@ -474,6 +474,7 @@ def realign_automatic_paper_closings(
         apply_paper=False,
     )
     updated = 0
+    updated_days: List[date] = []
     for row in rows:
         day = _parse_day(row.get("day"))
         if day is None:
@@ -513,4 +514,57 @@ def realign_automatic_paper_closings(
             operator=False,
         )
         updated += 1
-    return {"ok": True, "updated": updated}
+        updated_days.append(day)
+    return {"ok": True, "updated": updated, "days": [day.isoformat() for day in updated_days]}
+
+
+def activity_has_zero_automatic_nc(activity: str) -> bool:
+    """True se una lettura automatica ha preventivi a 0 o assenti."""
+    for row in list_paper_closings(activity=activity):
+        if row.get("source") != "file":
+            continue
+        if row.get("nc") is None or _dec(row.get("nc")) == 0:
+            return True
+    return False
+
+
+def apply_automatic_realign(db: Any, *, activity: str, model_id: str) -> Dict[str, Any]:
+    """Riscrive le letture automatiche e aggiorna la Prima Nota dei giorni cambiati."""
+    result = realign_automatic_paper_closings(db, activity=activity, model_id=model_id)
+    days = []
+    for raw in result.get("days") or []:
+        parsed = _parse_day(raw)
+        if parsed is not None:
+            days.append(parsed)
+    if not days:
+        return result
+    try:
+        from .cash_closing_sync import sync_daily_closings_to_prima_nota
+
+        result["sync"] = sync_daily_closings_to_prima_nota(
+            db,
+            activity=activity,
+            date_from=min(days),
+            date_to=max(days),
+            force_days=days,
+        )
+    except Exception as exc:
+        logger.warning("Sync Prima Nota dopo riallineamento %s fallito: %s", activity, exc)
+        result["sync"] = {"ok": False, "error": str(exc)}
+    return result
+
+
+def realign_all_automatic_paper_closings(db: Any) -> Dict[str, Any]:
+    """Riallinea ogni locale senza aspettare la lettura della cassa."""
+    results = {}
+    updated = 0
+    for model_id, activity in MODEL_ID_TO_ACTIVITY.items():
+        try:
+            hit = apply_automatic_realign(db, activity=activity, model_id=model_id)
+        except Exception as exc:
+            logger.warning("Riallineamento letture %s fallito: %s", activity, exc)
+            results[activity] = {"ok": False, "error": str(exc)}
+            continue
+        results[activity] = hit
+        updated += int(hit.get("updated") or 0)
+    return {"ok": True, "updated": updated, "activities": results}
