@@ -657,16 +657,16 @@ const BANK_ALIGN_COLUMNS = [
     tone: (row) => (row?.paid ? 'banca-recon-ok-cell recon-spunta-on' : 'banca-recon-open-cell'),
   },
   { id: 'invoice_number', label: 'N. fattura', width: 9, fluid: true, emphasis: true },
-  { id: 'supplier_name', label: 'Fornitore', width: 15, fluid: true },
+  { id: 'supplier_name', label: 'Fornitore', width: 14, fluid: true },
   { id: 'invoice_total', label: 'Imp. fattura', width: 9, fluid: true, numeric: true },
   { id: 'movement_date', label: 'Data mov.', width: 9, fluid: true },
   { id: 'bonifico_ref', label: 'Bonifico', width: 10, fluid: true, emphasis: true },
-  { id: 'beneficiary', label: 'Beneficiario', width: 15, fluid: true },
+  { id: 'beneficiary', label: 'Beneficiario', width: 14, fluid: true },
   { id: 'movement_amount', label: 'Imp. mov.', width: 9, fluid: true, numeric: true },
   {
     id: 'esito',
     label: 'Esito',
-    width: 8,
+    width: 10,
     fluid: true,
     tone: (row) => {
       if (row?.paid) return 'banca-recon-ok-cell'
