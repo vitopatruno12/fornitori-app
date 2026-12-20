@@ -1732,6 +1732,69 @@ def _supplier_in_blob(supplier_name: Optional[str], blob: str) -> bool:
   return any(re.search(rf"(?<![A-Z0-9]){re.escape(t)}(?![A-Z0-9])", blob_u) for t in tokens)
 
 
+_PLACEHOLDER_COUNTERPARTY_RE = re.compile(
+  r"^(?:id=\S+(?:\s+Enable Banking)?|Enable Banking(?:\s*[·•\-].*)?)$",
+  re.IGNORECASE,
+)
+_POS_OPERATION_RE = re.compile(
+  r"\bOperazione\s+POS\b|\bPAGAMENTO\s+POS\b",
+  re.IGNORECASE,
+)
+_POS_DATE_RE = re.compile(
+  r"Operazione\s+POS.{0,48}?(\d{1,2})[./](\d{1,2})[./](\d{2,4})",
+  re.IGNORECASE,
+)
+_SDD_RE = re.compile(
+  r"\bSDD\b|\bPAGAMENTO\s+ADUE\b|\bADUE\b",
+  re.IGNORECASE,
+)
+_NON_SUPPLIER_OUT_RE = re.compile(
+  r"\b(?:F24|DELEGA\s+UNIFICATA|PAGAM\.\s*DELEGHE|MUTUO|CHIROGRAFARIO|CANONE)\b",
+  re.IGNORECASE,
+)
+
+
+def _counterparty_is_placeholder(value: Optional[str]) -> bool:
+  text = str(value or "").strip()
+  if not text:
+    return True
+  if _PLACEHOLDER_COUNTERPARTY_RE.match(text):
+    return True
+  return text.lower().startswith("id=") and "enable banking" in text.lower()
+
+
+def _movement_is_pos(blob: str) -> bool:
+  return bool(_POS_OPERATION_RE.search(blob or ""))
+
+
+def _movement_is_sdd(blob: str) -> bool:
+  return bool(_SDD_RE.search(blob or ""))
+
+
+def _movement_is_non_supplier(blob: str) -> bool:
+  return bool(_NON_SUPPLIER_OUT_RE.search(blob or ""))
+
+
+def _pos_operation_date(blob: str) -> Optional[date]:
+  found = _POS_DATE_RE.search(blob or "")
+  if not found:
+    return None
+  day, month, year = int(found.group(1)), int(found.group(2)), int(found.group(3))
+  if year < 100:
+    year += 2000
+  try:
+    return date(year, month, day)
+  except ValueError:
+    return None
+
+
+def _supplier_on_movement(inv: Any, beneficiary: str, blob: str) -> bool:
+  supplier = getattr(inv, "supplier_name", None)
+  if beneficiary and not _counterparty_is_placeholder(beneficiary) and _party_names_align(supplier, beneficiary):
+    return True
+  return _supplier_in_blob(supplier, blob)
+
+
 def _as_date(value: Any) -> Optional[date]:
   if value is None:
     return None
@@ -1849,7 +1912,7 @@ def _extract_beneficiary_name(text: str) -> str:
 def _movement_beneficiary(mov: Any = None, blob: str = "") -> str:
   """Stesso nominativo della colonna Beneficiario in Movimenti (counterparty)."""
   stored = str(getattr(mov, "counterparty", "") or "").strip() if mov is not None else ""
-  if stored and not _BENE_GENERIC_RE.match(stored):
+  if stored and not _BENE_GENERIC_RE.match(stored) and not _counterparty_is_placeholder(stored):
     return _trim_beneficiary(stored) or stored[:120]
   raw = blob
   if not raw and mov is not None:
@@ -2201,7 +2264,7 @@ def _ref_matches_number(ref: str, invoice_number: Optional[str]) -> bool:
     # Tipico n. fattura: 8947 → 8947/01 (un suffisso, ref senza già - / .)
     if (
       sep in {"/", "-", "."}
-      and re.fullmatch(r"[A-Z0-9]{1,6}", rest or "")
+      and re.fullmatch(r"[A-Z0-9]{1,12}", rest or "")
       and not re.search(r"[-/.]", ref_s)
     ):
       return True
@@ -2374,9 +2437,7 @@ def score_movement_invoice(inv: Any, mov: Any, blob: str) -> Dict[str, Any]:
 
   beneficiary = _movement_beneficiary(mov, blob)
   supplier_name = getattr(inv, "supplier_name", None)
-  party_hit = bool(beneficiary) and _party_names_align(supplier_name, beneficiary)
-  if not party_hit and not beneficiary:
-    party_hit = _supplier_in_blob(supplier_name, blob)
+  party_hit = _supplier_on_movement(inv, beneficiary, blob)
   if party_hit:
     breakdown["party"] = _SCORE_PARTY
   else:
@@ -2574,7 +2635,7 @@ def allocate_saldo_fatture(
       iid = int(getattr(inv, "id"))
       if iid in skip_inv or iid in claimed:
         continue
-      if not _party_names_align(getattr(inv, "supplier_name", None), beneficiary):
+      if not _supplier_on_movement(inv, beneficiary, meta.get("blob") or ""):
         continue
       month_inv.append(inv)
     chosen: Optional[List[Any]] = None
@@ -2690,7 +2751,7 @@ def allocate_cited_invoices(
       iid = int(getattr(inv, "id"))
       if iid in skip_inv or iid in claimed:
         continue
-      if not _party_names_align(getattr(inv, "supplier_name", None), beneficiary):
+      if not _supplier_on_movement(inv, beneficiary, meta.get("blob") or ""):
         continue
       pool.append(inv)
     chosen: List[Any] = []
@@ -3022,7 +3083,7 @@ def allocate_supplier_bundles(
       inv
       for inv in pool_src
       if int(getattr(inv, "id")) not in claimed
-      and _party_names_align(getattr(inv, "supplier_name", None), beneficiary)
+      and _supplier_on_movement(inv, beneficiary, meta.get("blob") or "")
       and _dates_compatible(inv, meta["mov"], max_days=365)
     ]
     if len(pool) < 2:
@@ -3301,11 +3362,13 @@ def _build_linked_invoices(
   def _candidates_for(raw: str) -> List[Invoice]:
     n = invoice_ref_digits(raw) or str(raw or "").strip()
     key = _normalize_doc_token(n)
-    found: List[Invoice] = list(by_norm.get(key) or [])
+    raw_found = by_norm.get(key) or []
+    found: List[Invoice] = list(raw_found) if isinstance(raw_found, (list, tuple)) else [raw_found]
     if found:
       return found
     for group in by_norm.values():
-      for cand in group:
+      rows = group if isinstance(group, (list, tuple)) else [group]
+      for cand in rows:
         if _ref_matches_number(n, getattr(cand, "invoice_number", None)):
           if all(int(getattr(other, "id") or 0) != int(cand.id) for other in found):
             found.append(cand)
@@ -3517,18 +3580,15 @@ def _invoice_row_out(
   due = getattr(inv, "due_date", None)
   inv_date = getattr(inv, "invoice_date", None)
   status = getattr(inv, "payment_status", None) or payment_status_label(inv)
-  # Allineata solo con prova banca (score auto) o contanti da file Pagamenti
-  aligned = reason in {
-    "matched",
-    "numero_in_movimento",
-    "importo_in_movimento",
+  # Spunta piena: movimento banca sulla riga, contanti/carta, oppure storico pre-giugno.
+  movement_id = (match_movement or {}).get("id")
+  aligned = bool(movement_id) or reason in {
     "file_contanti",
-    "file_pagamenti",
+    "file_carta",
     "pagata_contanti",
-    "score_auto",
-    "saldo_fatture",
-    "bundle_fornitore",
   }
+  if not aligned and reason == "file_pagamenti" and _uses_pagamenti_file_recon(inv):
+    aligned = True
   # Ciclo di vita stile Sibill (una sola verità operativa)
   if status == "paid" or aligned:
     lifecycle = "pagata"
@@ -4092,13 +4152,207 @@ def _pick_wire_on_payment_date(
 
 _CARD_PAY_RE = re.compile(
   r"\b(?:PAGAMENTO\s+CON\s+CARTA|PAGATO\s+CON\s+CARTA|CARTA\s+DI\s+CREDITO|"
-  r"CARTE\s+DI\s+CREDITO|PAGOBANCOMAT|BANCOMAT|NEXI|ADDEBITO\s+CARTA)\b",
+  r"CARTE\s+DI\s+CREDITO|PAGOBANCOMAT|BANCOMAT|NEXI|ADDEBITO\s+CARTA|"
+  r"OPERAZIONE\s+POS|PAGAMENTO\s+POS)\b",
   re.IGNORECASE,
 )
 
 
 def _movement_is_card_payment(blob: str) -> bool:
-  return bool(_CARD_PAY_RE.search(blob or ""))
+  return bool(_CARD_PAY_RE.search(blob or "")) or _movement_is_pos(blob)
+
+
+def _statement_amount_hit(inv: Any, amount: Decimal) -> bool:
+  return any(abs(abs(target) - amount) <= Decimal("0.05") for target in _invoice_amount_targets(inv))
+
+
+def _pos_dates_close(inv: Any, mov: Any, blob: str) -> bool:
+  inv_d = _as_date(getattr(inv, "invoice_date", None))
+  if not inv_d:
+    return False
+  pos_d = _pos_operation_date(blob) or _as_date(getattr(mov, "movement_date", None))
+  if not pos_d:
+    return False
+  delta = (pos_d - inv_d).days
+  return -1 <= delta <= 10
+
+
+def _sdd_dates_close(inv: Any, mov: Any) -> bool:
+  if not _dates_compatible(inv, mov, max_days=120):
+    return False
+  return True
+
+
+def match_statement_payments(
+  invoices: List[Any],
+  mov_meta: List[Dict[str, Any]],
+  *,
+  include_paid: bool = False,
+) -> Dict[int, Dict[str, Any]]:
+  """Estratto delle altre società: bonifico col nome, POS o SDD.
+
+  Il POS o l'SDD senza nome chiude solo se l'importo appartiene a una sola
+  fattura nella finestra di date. Un bonifico senza nome non si chiude per
+  il solo importo.
+  """
+  pool: List[Any] = []
+  for inv in invoices:
+    if _uses_pagamenti_file_recon(inv):
+      continue
+    status = str(getattr(inv, "payment_status", None) or "unpaid")
+    if status == "paid" and not include_paid:
+      continue
+    if abs(_dec(getattr(inv, "total", 0))) <= Decimal("0.009"):
+      continue
+    if str(getattr(inv, "payment_method", None) or "").strip().lower() == "contanti":
+      continue
+    pool.append(inv)
+
+  eligible_mov: List[Dict[str, Any]] = []
+  for meta in mov_meta:
+    mov = meta["mov"]
+    if str(getattr(mov, "movement_type", "") or "").lower() != "uscita":
+      continue
+    if _is_bank_fee_movement(mov):
+      continue
+    blob = meta.get("blob") or ""
+    if _movement_is_non_supplier(blob):
+      continue
+    status = str(getattr(mov, "reconciliation_status", "") or "")
+    if status not in ("", "unmatched"):
+      continue
+    if getattr(mov, "matched_invoice_id", None):
+      continue
+    amt = abs(_dec(getattr(mov, "amount", 0)))
+    if amt <= Decimal("1.00"):
+      continue
+    eligible_mov.append(meta)
+
+  by_cents: Dict[int, List[Any]] = {}
+  for inv in pool:
+    seen_cents: set[int] = set()
+    for target in _invoice_amount_targets(inv):
+      cents = _money_cents(target)
+      if cents in seen_cents:
+        continue
+      seen_cents.add(cents)
+      by_cents.setdefault(cents, []).append(inv)
+
+  def _invoices_for_amount(amount: Decimal) -> List[Any]:
+    cents = _money_cents(amount)
+    found: List[Any] = []
+    seen_ids: set[int] = set()
+    for delta in range(-5, 6):
+      for inv in by_cents.get(cents + delta, ()):
+        inv_id = int(getattr(inv, "id"))
+        if inv_id in seen_ids:
+          continue
+        if not _statement_amount_hit(inv, amount):
+          continue
+        seen_ids.add(inv_id)
+        found.append(inv)
+    return found
+
+  def _unique_amount(mov_meta_row: Dict[str, Any], amount: Decimal, window) -> bool:
+    owners = []
+    for inv in _invoices_for_amount(amount):
+      if not window(inv, mov_meta_row["mov"], mov_meta_row.get("blob") or ""):
+        continue
+      owners.append(int(getattr(inv, "id")))
+    return len(set(owners)) == 1
+
+  pairs: List[tuple] = []
+  for meta in eligible_mov:
+    mov = meta["mov"]
+    blob = meta.get("blob") or ""
+    amt = abs(_dec(getattr(mov, "amount", 0)))
+    beneficiary = meta.get("beneficiary") or _movement_beneficiary(mov, blob)
+    pos = _movement_is_card_payment(blob)
+    sdd = _movement_is_sdd(blob)
+    for inv in _invoices_for_amount(amt):
+      inv_id = int(getattr(inv, "id"))
+      named = _supplier_on_movement(inv, beneficiary, blob)
+      if named and _dates_compatible(inv, mov, max_days=365):
+        kind = 0
+        reason = "file_carta" if pos else "matched"
+      elif pos and _pos_dates_close(inv, mov, blob) and _unique_amount(meta, amt, _pos_dates_close):
+        kind = 1
+        reason = "file_carta"
+      elif sdd and _sdd_dates_close(inv, mov) and _unique_amount(
+        meta, amt, lambda invoice, movement, _blob: _sdd_dates_close(invoice, movement)
+      ):
+        kind = 2
+        reason = "importo_in_movimento"
+      else:
+        continue
+      mov_d = _pos_operation_date(blob) or _as_date(getattr(mov, "movement_date", None))
+      inv_d = _as_date(getattr(inv, "invoice_date", None))
+      gap = abs((mov_d - inv_d).days) if mov_d and inv_d else 9999
+      pairs.append((kind, gap, inv_id, meta, reason))
+
+  pairs.sort(key=lambda item: (item[0], item[1], item[2]))
+  used_inv: set[int] = set()
+  used_mov: set[int] = set()
+  hits: Dict[int, Dict[str, Any]] = {}
+  for _kind, _gap, inv_id, meta, reason in pairs:
+    mov_id = int(getattr(meta["mov"], "id") or 0)
+    if inv_id in used_inv or (mov_id and mov_id in used_mov):
+      continue
+    used_inv.add(inv_id)
+    if mov_id:
+      used_mov.add(mov_id)
+    hits[inv_id] = {"meta": meta, "reason": reason}
+  return hits
+
+
+def apply_company_statement_payments(db: Session, company: Optional[str] = None) -> int:
+  """Chiude o collega le fatture delle altre società con l'estratto conto."""
+  company_id = (company or "").strip() or None
+  if not company_id or _is_pg_company(company_id):
+    return 0
+  listed, _ = _load_recon_invoices(db, company_id)
+  if not listed:
+    return 0
+  primary_ids, secondary_ids, other_ids = recon_account_tiers(db, company_id)
+  mov_meta, _tier = _load_recon_movements_by_tiers(db, (primary_ids, secondary_ids, other_ids))
+  linked_ids = {
+    int(meta["mov"].matched_invoice_id)
+    for meta in mov_meta
+    if getattr(meta["mov"], "matched_invoice_id", None)
+  }
+  pool = []
+  for inv in listed:
+    inv_id = int(getattr(inv, "id"))
+    status = str(getattr(inv, "payment_status", None) or "unpaid")
+    if status == "paid" and inv_id in linked_ids:
+      continue
+    pool.append(inv)
+  hits = match_statement_payments(pool, mov_meta, include_paid=True)
+  if not hits:
+    return 0
+  rows = {
+    int(row.id): row
+    for row in db.query(Invoice).filter(Invoice.id.in_(list(hits.keys()))).all()
+  }
+  marked = 0
+  for inv_id, hit in hits.items():
+    row = rows.get(inv_id)
+    mov = hit["meta"]["mov"]
+    if row is None:
+      continue
+    newly_paid = not bool(row.is_paid)
+    if newly_paid:
+      row.amount_paid = _dec(row.total)
+      row.is_paid = True
+      marked += 1
+    if getattr(mov, "id", None) and (
+      mov.matched_invoice_id is None or int(mov.matched_invoice_id) == inv_id
+    ):
+      mov.matched_invoice_id = inv_id
+      mov.reconciliation_status = "matched"
+      mov.difference_amount = None
+  db.commit()
+  return marked
 
 
 def match_pg_statement_payments(
@@ -4234,9 +4488,17 @@ def reconciliation_snapshot(
     logger.warning("Auto-riconciliazione spese bonifico fallita in snapshot", exc_info=True)
   marked_from_file = 0
   try:
+    apply_company_statement_payments(db, company_id)
+  except Exception:
+    logger.warning("Chiusura da estratto conto fallita in snapshot", exc_info=True)
+  try:
     marked_from_file = apply_pagamenti_file_window_payments(db, company_id)
   except Exception:
     logger.warning("Chiusura da file Pagamenti in snapshot fallita", exc_info=True)
+  try:
+    apply_company_statement_payments(db, company_id)
+  except Exception:
+    logger.warning("Collegamento estratto dopo il file Pagamenti fallito in snapshot", exc_info=True)
   try:
     apply_pg_statement_payments(db, company_id)
   except Exception:
@@ -4453,7 +4715,7 @@ def reconciliation_snapshot(
         "primary": "enable_banking",
         "secondary": "pagamenti_file_contanti_e_storico",
         "bank_auto_from": "2026-06-01",
-        "label": "Enable Banking chiude le fatture da giugno; file Pagamenti per contanti/carta e storico pre-giugno.",
+        "label": "Da giugno prima l’estratto conto; file Pagamenti per contanti, carta e storico pre-giugno.",
       }
     ),
     "lifecycle_counts": {
@@ -4468,7 +4730,7 @@ def reconciliation_snapshot(
 
 def _pair_can_score(inv: Any, blob: str, beneficiary: str, blob_digits: str) -> bool:
   """Senza fornitore o numero in causale lo score non arriva a 70. Evita il confronto completo."""
-  if beneficiary and _party_names_align(getattr(inv, "supplier_name", None), beneficiary):
+  if _supplier_on_movement(inv, beneficiary, blob):
     return True
   num = str(getattr(inv, "invoice_number", None) or "").strip()
   if num and _invoice_number_in_text(num, blob):
@@ -5033,6 +5295,10 @@ def sync_payment_status_from_bank(
     apply_pg_statement_payments(db, company_id)
   except Exception:
     logger.warning("Chiusura PG da estratto conto fallita in sync", exc_info=True)
+  try:
+    apply_company_statement_payments(db, company_id)
+  except Exception:
+    logger.warning("Chiusura da estratto conto fallita in sync", exc_info=True)
   listed, _match_invoices = _load_recon_invoices(db, company_id)
   unpaid = [
     inv
@@ -5640,6 +5906,11 @@ def sync_payment_status_from_bank(
 
   if changed:
     db.commit()
+
+  try:
+    apply_company_statement_payments(db, company_id)
+  except Exception:
+    logger.warning("Collegamento estratto dopo il file Pagamenti fallito in sync", exc_info=True)
 
   fully_marked = [
     item for item in marked if item.get("reason") != "acconto" and not item.get("already_paid")
