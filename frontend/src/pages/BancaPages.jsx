@@ -623,57 +623,6 @@ function movementMatchesSearch(mov, query) {
   return false
 }
 
-const BANK_RECON_COLUMNS = [
-  { id: 'date', label: 'Data', width: 10, fluid: true },
-  { id: 'bonifico_ref', label: 'N. bonifico', width: 14, fluid: true, emphasis: true },
-  { id: 'beneficiary', label: 'Beneficiario', width: 18, fluid: true },
-  { id: 'invoice_number', label: 'N. fattura', width: 12, fluid: true, emphasis: true },
-  { id: 'issuer', label: 'Emittente', width: 18, fluid: true },
-  { id: 'amount', label: 'Importo', width: 11, fluid: true, numeric: true },
-  {
-    id: 'status',
-    label: 'Esito',
-    width: 13,
-    fluid: true,
-    tone: (row) =>
-      row?.status === 'matched'
-        ? 'banca-recon-ok-cell'
-        : row?.status === 'difference'
-          ? 'banca-recon-warn-cell'
-          : 'banca-recon-open-cell',
-  },
-]
-
-const BANK_INVOICE_STATUS_COLUMNS = [
-  { id: 'invoice_number', label: 'N. fattura', width: 12, fluid: true, emphasis: true },
-  { id: 'supplier_name', label: 'Emittente', width: 18, fluid: true },
-  { id: 'bonifico_ref', label: 'N. bonifico', width: 14, fluid: true, emphasis: true },
-  { id: 'beneficiary', label: 'Beneficiario', width: 18, fluid: true },
-  { id: 'total', label: 'Importo', width: 10, fluid: true, numeric: true },
-  { id: 'amount_paid', label: 'Pagato', width: 10, fluid: true, numeric: true },
-  { id: 'residuo', label: 'Residuo', width: 10, fluid: true, numeric: true },
-  {
-    id: 'lifecycle',
-    label: 'Stato',
-    width: 10,
-    fluid: true,
-    tone: (row) => {
-      const life = String(row?.lifecycle || '')
-      if (life === 'pagata' || invoiceIsAligned(row)) return 'banca-recon-ok-cell'
-      if (life === 'parziale') return 'banca-recon-warn-cell'
-      return 'banca-recon-open-cell'
-    },
-  },
-  {
-    id: 'ok',
-    label: 'OK',
-    width: 5,
-    fluid: true,
-    tone: (row) => (invoiceIsAligned(row) ? 'banca-recon-ok-cell' : 'banca-recon-open-cell'),
-  },
-  { id: 'reason', label: 'Esito', width: 12, fluid: true },
-]
-
 function invoiceIsAligned(row) {
   if (!row) return false
   if (row.aligned || row.paid_ok) return true
@@ -699,13 +648,152 @@ function invoiceIsAligned(row) {
   return false
 }
 
-function invoiceSupplierMatches(row, query) {
+const BANK_ALIGN_COLUMNS = [
+  {
+    id: 'ok',
+    label: 'OK',
+    width: 4,
+    fluid: true,
+    tone: (row) => (row?.paid ? 'banca-recon-ok-cell recon-spunta-on' : 'banca-recon-open-cell'),
+  },
+  { id: 'invoice_number', label: 'N. fattura', width: 9, fluid: true, emphasis: true },
+  { id: 'supplier_name', label: 'Fornitore', width: 15, fluid: true },
+  { id: 'invoice_total', label: 'Imp. fattura', width: 9, fluid: true, numeric: true },
+  { id: 'movement_date', label: 'Data mov.', width: 9, fluid: true },
+  { id: 'bonifico_ref', label: 'Bonifico', width: 10, fluid: true, emphasis: true },
+  { id: 'beneficiary', label: 'Beneficiario', width: 15, fluid: true },
+  { id: 'movement_amount', label: 'Imp. mov.', width: 9, fluid: true, numeric: true },
+  {
+    id: 'esito',
+    label: 'Esito',
+    width: 8,
+    fluid: true,
+    tone: (row) => {
+      if (row?.paid) return 'banca-recon-ok-cell'
+      if (row?.partial || row?.kind === 'proposal') return 'banca-recon-warn-cell'
+      return 'banca-recon-open-cell'
+    },
+  },
+]
+
+function alignedMovementBonifico(mov) {
+  if (!mov) return '—'
+  const ref = String(mov.bonifico_ref || mov.doc_ref || '').trim()
+  if (ref) return ref
+  const causale = String(mov.causale || '').trim()
+  if (causale) return causale
+  return '—'
+}
+
+function alignedMovementBeneficiary(mov) {
+  if (!mov) return '—'
+  const name = String(mov.counterparty || mov.beneficiary || '').trim()
+  if (name) return name
+  const desc = String(mov.description || '').trim()
+  return desc || '—'
+}
+
+function alignedRowMatches(row, query) {
   const q = String(query || '').trim().toLowerCase()
-  if (!q) return false
-  const name = String(row?.supplier_name || '').trim().toLowerCase()
-  if (name && name.includes(q)) return true
-  const num = String(row?.invoice_number || '').trim().toLowerCase()
-  return Boolean(num && num.includes(q))
+  if (!q) return true
+  const blob = [
+    row?.invoice_number,
+    row?.supplier_name,
+    row?.movement?.bonifico_ref,
+    row?.movement?.counterparty,
+    row?.movement?.beneficiary,
+    row?.movement?.description,
+  ]
+    .map((v) => String(v || '').toLowerCase())
+    .join(' ')
+  return blob.includes(q)
+}
+
+function alignedEsito(row) {
+  if (row?.paid) return 'Pagata'
+  if (row?.partial) return 'Parziale'
+  if (row?.kind === 'proposal') return 'Confermare'
+  if (row?.kind === 'unmatched') return 'Solo mov.'
+  return 'Da pagare'
+}
+
+function bankAlignCellValue(row, col) {
+  if (col.id === 'ok') return row?.paid ? '✔' : '○'
+  if (col.id === 'invoice_number') return row?.invoice_number || '—'
+  if (col.id === 'supplier_name') return row?.supplier_name || '—'
+  if (col.id === 'invoice_total') return row?.invoice_total == null || row?.invoice_total === '' ? '—' : eur(row.invoice_total)
+  if (col.id === 'movement_date') return row?.movement?.movement_date ? formatDate(row.movement.movement_date) : '—'
+  if (col.id === 'bonifico_ref') return alignedMovementBonifico(row?.movement)
+  if (col.id === 'beneficiary') return alignedMovementBeneficiary(row?.movement)
+  if (col.id === 'movement_amount') {
+    return row?.movement?.amount == null || row?.movement?.amount === '' ? '—' : eur(row.movement.amount)
+  }
+  if (col.id === 'esito') return alignedEsito(row)
+  return ''
+}
+
+function buildAlignedReconRows({ paidRows, partialRows, openRows, proposalRows, unmatchedRows }) {
+  const suggestionByInvoice = new Map()
+  for (const suggestion of proposalRows || []) {
+    const invoiceId = suggestion?.suggested_invoice?.invoice_id
+    if (invoiceId == null) continue
+    suggestionByInvoice.set(String(invoiceId), suggestion)
+  }
+  const usedMovements = new Set()
+  const rows = []
+
+  function pushInvoice(inv, kind) {
+    const suggestion = suggestionByInvoice.get(String(inv?.invoice_id)) || null
+    const movement = inv?.matched_movement || suggestion?.movement || null
+    if (movement?.id != null) usedMovements.add(String(movement.id))
+    const paid = kind === 'paid' || invoiceIsAligned(inv)
+    rows.push({
+      key: `inv-${inv?.invoice_id}`,
+      kind,
+      paid,
+      partial: kind === 'partial',
+      invoice_id: inv?.invoice_id,
+      invoice_number: inv?.invoice_number || '',
+      supplier_name: inv?.supplier_name || '',
+      invoice_total: inv?.total,
+      invoice_date: inv?.invoice_date || '',
+      movement,
+      suggestion,
+    })
+  }
+
+  for (const inv of paidRows || []) pushInvoice(inv, 'paid')
+  for (const inv of partialRows || []) pushInvoice(inv, 'partial')
+  for (const inv of openRows || []) pushInvoice(inv, 'open')
+
+  for (const suggestion of [...(proposalRows || []), ...(unmatchedRows || [])]) {
+    const movement = suggestion?.movement
+    const movementId = movement?.id
+    if (movementId != null && usedMovements.has(String(movementId))) continue
+    if (movementId != null) usedMovements.add(String(movementId))
+    const inv = suggestion?.suggested_invoice
+    rows.push({
+      key: `mov-${movementId ?? rows.length}`,
+      kind: inv?.invoice_id ? 'proposal' : 'unmatched',
+      paid: false,
+      partial: false,
+      invoice_id: inv?.invoice_id || null,
+      invoice_number: inv?.invoice_number || '',
+      supplier_name: inv?.supplier_name || '',
+      invoice_total: inv?.total ?? inv?.amount ?? null,
+      invoice_date: inv?.invoice_date || '',
+      movement: movement || null,
+      suggestion,
+    })
+  }
+
+  rows.sort((a, b) => {
+    const da = String(a.movement?.movement_date || a.invoice_date || '')
+    const db = String(b.movement?.movement_date || b.invoice_date || '')
+    if (da !== db) return db.localeCompare(da)
+    return String(a.invoice_number || '').localeCompare(String(b.invoice_number || ''), 'it')
+  })
+  return rows
 }
 
 function scrollToInvoiceRow(domId) {
@@ -716,86 +804,6 @@ function scrollToInvoiceRow(domId) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
   })
-}
-
-function bankReconCellValue(row, col) {
-  if (col.id === 'date') return formatDate(row?.movement?.movement_date)
-  if (col.id === 'bonifico_ref') return row?.movement?.bonifico_ref || '—'
-  if (col.id === 'doc_ref') return row?.movement?.doc_ref || row?.movement?.bonifico_ref || '—'
-  if (col.id === 'beneficiary') {
-    return row?.movement?.counterparty || row?.movement?.beneficiary || '—'
-  }
-  if (col.id === 'invoice_number') return row?.suggested_invoice?.invoice_number || '—'
-  if (col.id === 'issuer') return row?.suggested_invoice?.supplier_name || '—'
-  if (col.id === 'amount') return eur(row?.movement?.amount)
-  if (col.id === 'status') {
-    if (row?.status === 'matched') return '✔ Riconciliato'
-    if (row?.suggested_invoice?.source === 'fatture_ricevute') {
-      return row?.suggested_invoice?.invoice_id ? 'Da confermare · ricevute' : 'N. da ricevute'
-    }
-    if (row?.match_band === 'probable' || (Number(row?.match_score) || 0) >= 70) {
-      const score = Number(row?.match_score) || 0
-      return score ? `Da confermare (${score})` : 'Da confermare'
-    }
-    return reconciliationStatusLabel(row?.status)
-  }
-  return ''
-}
-
-function invoiceLifecycleLabel(row) {
-  const life = String(row?.lifecycle || '').trim().toLowerCase()
-  if (life === 'pagata' || invoiceIsAligned(row)) return 'Pagata'
-  if (life === 'parziale' || row?.match_reason === 'acconto') return 'Parziale'
-  if (life === 'aperta' || row?.match_reason === 'da_pagare') return 'Aperta'
-  if (row?.payment_status === 'paid') return 'Pagata'
-  if (row?.payment_status === 'partial') return 'Parziale'
-  return 'Aperta'
-}
-
-function bankInvoiceStatusCellValue(row, col) {
-  if (col.id === 'lifecycle') return invoiceLifecycleLabel(row)
-  if (col.id === 'ok') return invoiceIsAligned(row) ? '✔' : '○'
-  if (col.id === 'invoice_number') return row?.invoice_number || '—'
-  if (col.id === 'supplier_name') return row?.supplier_name || '—'
-  if (col.id === 'bonifico_ref') {
-    if (row?.match_reason === 'file_contanti' || row?.match_reason === 'file_carta' || row?.match_reason === 'pagata_contanti') return '—'
-    return row?.matched_movement?.bonifico_ref || '—'
-  }
-  if (col.id === 'doc_ref') {
-    if (row?.match_reason === 'file_contanti' || row?.match_reason === 'file_carta' || row?.match_reason === 'pagata_contanti') return '—'
-    return row?.matched_movement?.bonifico_ref || row?.matched_movement?.doc_ref || '—'
-  }
-  if (col.id === 'beneficiary') {
-    const m = row?.matched_movement
-    // Contanti = match da file Pagamenti, non un beneficiario di bonifico
-    if (row?.match_reason === 'file_contanti' || row?.match_reason === 'file_carta' || row?.match_reason === 'pagata_contanti') {
-      return '—'
-    }
-    return m?.counterparty || m?.beneficiary || '—'
-  }
-  if (col.id === 'total') return eur(row?.total)
-  if (col.id === 'amount_paid') return eur(row?.amount_paid)
-  if (col.id === 'residuo') return eur(row?.residuo)
-  if (col.id === 'reason') {
-    if (row?.match_reason === 'numero_in_movimento') return '✔ N. in banca'
-    if (row?.match_reason === 'importo_in_movimento') return '✔ Importo in banca'
-    if (row?.amount_matched_as === 'pagato') return '✔ Importo = pagato'
-    if (row?.match_reason === 'saldo_fatture') return '✔ Saldo fatture'
-    if (row?.match_reason === 'bundle_fornitore') return '✔ Bonifico multi-fattura'
-    if (row?.match_reason === 'score_auto') return '✔ Score ≥80'
-    if (row?.match_reason === 'matched') return '✔ Riconciliata'
-    if (row?.match_reason === 'file_pagamenti' || row?.match_reason === 'bonifico_data') return '✔ Bonifico'
-    if (row?.match_reason === 'file_contanti') return '✔ Contanti'
-    if (row?.match_reason === 'file_carta') return '✔ Carta'
-    if (row?.match_reason === 'pagata_contanti') return '✔ Pagata in contanti'
-    if (row?.match_reason === 'acconto') {
-      const left = Number(row?.residuo) || 0
-      return left > 0.009 ? `Pagata in parte · residuo ${eur(left)}` : 'Pagata in parte'
-    }
-    if (row?.match_reason === 'da_pagare') return 'Da pagare'
-    return row?.match_reason || '—'
-  }
-  return ''
 }
 
 const AMM_HUB_MODULES = [
@@ -2957,14 +2965,11 @@ export function BancaRiconciliazionePage() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [busyId, setBusyId] = useState(null)
-  /** Inbox Sibill-like: proposte | unmatched | parziali | aperte | pagate */
-  const [inboxTab, setInboxTab] = useState('proposte')
-  const [unpaidSupplierDraft, setUnpaidSupplierDraft] = useState('')
-  const [unpaidSupplierHit, setUnpaidSupplierHit] = useState('')
-  const [paidSupplierDraft, setPaidSupplierDraft] = useState('')
-  const [paidSupplierHit, setPaidSupplierHit] = useState('')
+  /** Filtro della tabella allineata: tutte | pagate | da_pagare | da_abbinare */
+  const [alignFilter, setAlignFilter] = useState('tutte')
+  const [alignSearchDraft, setAlignSearchDraft] = useState('')
+  const [alignSearchHit, setAlignSearchHit] = useState('')
   const [supplierSearchNote, setSupplierSearchNote] = useState('')
-  const [supplierSearchScope, setSupplierSearchScope] = useState('')
 
   async function reload(nextCompany = companyId, { auto = true } = {}) {
     if (!nextCompany) {
@@ -3028,13 +3033,12 @@ export function BancaRiconciliazionePage() {
           }))
           if (auto && (probable || unmatchedN)) {
             setSuccess((prev) =>
-              `${prev || ''} Inbox: ${probable} proposte, ${unmatchedN} da abbinare.`
+              `${prev || ''} ${probable} proposte, ${unmatchedN} da abbinare.`
                 .replace(/\s+/g, ' ')
                 .trim(),
             )
           }
-          if (probable > 0) setInboxTab('proposte')
-          else if (unmatchedN > 0) setInboxTab('unmatched')
+          if (probable > 0 || unmatchedN > 0) setAlignFilter('tutte')
         })
         .catch(() => {
           setData((prev) => (prev ? { ...prev, suggestions_pending: false } : prev))
@@ -3169,14 +3173,19 @@ export function BancaRiconciliazionePage() {
     }
   }
 
-  const paidRows = data?.inbox?.paid || data?.paid_by_bank || []
+  const paidRows =
+    Array.isArray(data?.inbox?.paid) && data.inbox.paid.length
+      ? data.inbox.paid
+      : data?.paid_by_bank || []
   const unpaidRows = data?.da_pagare || []
   const partialRows =
-    data?.inbox?.partial
-    || unpaidRows.filter((r) => r?.lifecycle === 'parziale' || r?.match_reason === 'acconto')
+    Array.isArray(data?.inbox?.partial) && data.inbox.partial.length
+      ? data.inbox.partial
+      : unpaidRows.filter((r) => r?.lifecycle === 'parziale' || r?.match_reason === 'acconto')
   const openRows =
-    data?.inbox?.open
-    || unpaidRows.filter((r) => r?.lifecycle !== 'parziale' && r?.match_reason !== 'acconto')
+    Array.isArray(data?.inbox?.open) && data.inbox.open.length
+      ? data.inbox.open
+      : unpaidRows.filter((r) => r?.lifecycle !== 'parziale' && r?.match_reason !== 'acconto')
   const companyName = companyId ? companyLabel(companyId) : ''
   const pgRecon = lockedCompany === 'pg' || companyId === 'pg'
   const pendingSuggestions = (data?.suggestions || []).filter((s) => s?.status !== 'matched')
@@ -3194,114 +3203,78 @@ export function BancaRiconciliazionePage() {
     data?.unmatched?.length
       ? data.unmatched
       : pendingSuggestions.filter((s) => !s?.suggested_invoice)
-  const lifecycleCounts = data?.lifecycle_counts || {
-    proposta: proposalRows.length,
-    da_riconciliare: unmatchedRows.length,
-    parziale: partialRows.length,
-    aperta: openRows.length,
-    pagata: paidRows.length,
-  }
-  const schedaRows = [...unpaidRows, ...paidRows]
-
-  const unpaidHitIds = useMemo(() => {
-    const q = unpaidSupplierHit.trim()
+  const alignedRows = useMemo(
+    () =>
+      buildAlignedReconRows({
+        paidRows,
+        partialRows,
+        openRows,
+        proposalRows,
+        unmatchedRows,
+      }),
+    [paidRows, partialRows, openRows, proposalRows, unmatchedRows],
+  )
+  const visibleAlignedRows = useMemo(() => {
+    const q = alignSearchHit.trim()
+    return alignedRows.filter((row) => {
+      if (alignFilter === 'pagate' && !row.paid) return false
+      if (alignFilter === 'da_pagare' && (row.paid || row.kind === 'unmatched')) return false
+      if (alignFilter === 'da_abbinare' && row.kind !== 'unmatched' && row.kind !== 'proposal') return false
+      return alignedRowMatches(row, q)
+    })
+  }, [alignedRows, alignFilter, alignSearchHit])
+  const alignHitIds = useMemo(() => {
+    const q = alignSearchHit.trim()
     if (!q) return new Set()
-    return new Set(
-      unpaidRows.filter((row) => invoiceSupplierMatches(row, q)).map((row) => String(row.invoice_id)),
-    )
-  }, [unpaidRows, unpaidSupplierHit])
+    return new Set(visibleAlignedRows.map((row) => row.key))
+  }, [visibleAlignedRows, alignSearchHit])
 
-  const paidHitIds = useMemo(() => {
-    const q = paidSupplierHit.trim()
-    if (!q) return new Set()
-    return new Set(
-      paidRows.filter((row) => invoiceSupplierMatches(row, q)).map((row) => String(row.invoice_id)),
-    )
-  }, [paidRows, paidSupplierHit])
-
-  function cercaFornitoreInLista(kind) {
-    const draft = kind === 'paid' ? paidSupplierDraft : unpaidSupplierDraft
-    const rows = kind === 'paid' ? paidRows : unpaidRows
-    const q = String(draft || '').trim()
+  function cercaNellaTabellaAllineata() {
+    const q = String(alignSearchDraft || '').trim()
     setSupplierSearchNote('')
-    setSupplierSearchScope(kind)
     if (!q) {
-      if (kind === 'paid') setPaidSupplierHit('')
-      else setUnpaidSupplierHit('')
-      setSupplierSearchNote('Scrivi il nome fornitore (o n. fattura) e premi Cerca.')
+      setAlignSearchHit('')
+      setSupplierSearchNote('Scrivi fornitore, n. fattura o beneficiario e premi Cerca.')
       return
     }
-    const hits = rows.filter((row) => invoiceSupplierMatches(row, q))
-    if (kind === 'paid') setPaidSupplierHit(q)
-    else setUnpaidSupplierHit(q)
+    setAlignSearchHit(q)
+    const hits = alignedRows.filter((row) => alignedRowMatches(row, q))
     if (!hits.length) {
-      setSupplierSearchNote(
-        kind === 'paid'
-          ? `Nessun fornitore «${q}» in Pagate / abbinate.`
-          : `Nessun fornitore «${q}» in Da pagare.`,
-      )
+      setSupplierSearchNote(`Nessuna riga per «${q}».`)
       return
     }
-    const first = hits[0]
-    const domId =
-      kind === 'paid' ? `banca-recon-paid-${first.invoice_id}` : `banca-recon-open-${first.invoice_id}`
     setSupplierSearchNote(
       hits.length === 1
-        ? `Trovato: ${first.supplier_name || first.invoice_number || 'documento'}.`
-        : `Trovati ${hits.length} documenti per «${q}» (evidenziati in viola).`,
+        ? `Trovato: ${hits[0].supplier_name || hits[0].invoice_number || hits[0].movement?.counterparty || 'riga'}.`
+        : `Trovate ${hits.length} righe per «${q}».`,
     )
-    scrollToInvoiceRow(domId)
+    scrollToInvoiceRow(`banca-recon-align-${hits[0].key}`)
   }
 
   function stampaSchedaRiconciliazione() {
     try {
-      if (!schedaRows.length && !pendingSuggestions.length) {
+      if (!alignedRows.length) {
         window.alert('Nessun dato da stampare per questa società.')
         return
       }
-      if (schedaRows.length) {
-        printVneTable({
-          title: `Scheda riconciliazione · ${companyName}`,
-          subtitle: [
-            `Pagate/trovate ${data?.paid_count ?? paidRows.length}`,
-            `Da pagare ${data?.open_invoices_count ?? unpaidRows.length}`,
-            `Uscite da riconciliare ${data?.unmatched_movements ?? pendingSuggestions.length}`,
-          ].join(' · '),
-          columns: BANK_INVOICE_STATUS_COLUMNS,
-          rows: schedaRows,
-          cellValue: bankInvoiceStatusCellValue,
-          totals: {
-            total: schedaRows.reduce((a, r) => a + (Number(r.total) || 0), 0),
-            amount_paid: schedaRows.reduce((a, r) => a + (Number(r.amount_paid) || 0), 0),
-            residuo: schedaRows.reduce((a, r) => a + (Number(r.residuo) || 0), 0),
-          },
-          totalsLabel: (colId, totals) => {
-            if (colId === 'supplier_name') return 'TOTALI'
-            if (colId === 'total') return eur(totals?.total)
-            if (colId === 'amount_paid') return eur(totals?.amount_paid)
-            if (colId === 'residuo') return eur(totals?.residuo)
-            return ''
-          },
-        })
-        return
-      }
       printVneTable({
-        title: `Scheda riconciliazione · Da controllare · ${companyName}`,
-        subtitle: `${pendingSuggestions.length} movimenti`,
-        columns: BANK_RECON_COLUMNS,
-        rows: pendingSuggestions,
-        cellValue: bankReconCellValue,
+        title: `Scheda riconciliazione · ${companyName}`,
+        subtitle: [
+          `Pagate ${paidRows.length}`,
+          `Da pagare ${unpaidRows.length}`,
+          `Da abbinare ${unmatchedRows.length}`,
+        ].join(' · '),
+        columns: BANK_ALIGN_COLUMNS,
+        rows: alignedRows,
+        cellValue: bankAlignCellValue,
         totals: {
-          amount: pendingSuggestions.reduce((acc, row) => acc + (Number(row?.movement?.amount) || 0), 0),
-          difference: pendingSuggestions.reduce(
-            (acc, row) => acc + (Number(row?.suggested_invoice?.difference) || 0),
-            0,
-          ),
+          invoice_total: alignedRows.reduce((a, r) => a + (Number(r.invoice_total) || 0), 0),
+          movement_amount: alignedRows.reduce((a, r) => a + (Number(r.movement?.amount) || 0), 0),
         },
         totalsLabel: (colId, totals) => {
-          if (colId === 'date') return 'TOTALI'
-          if (colId === 'amount') return eur(totals?.amount)
-          if (colId === 'difference') return eur(totals?.difference)
+          if (colId === 'supplier_name') return 'TOTALI'
+          if (colId === 'invoice_total') return eur(totals?.invoice_total)
+          if (colId === 'movement_amount') return eur(totals?.movement_amount)
           return ''
         },
       })
@@ -3310,197 +3283,30 @@ export function BancaRiconciliazionePage() {
     }
   }
 
-  const inboxTabs = [
-    { id: 'proposte', label: 'Proposte', count: lifecycleCounts.proposta ?? proposalRows.length },
-    { id: 'unmatched', label: 'Da abbinare', count: lifecycleCounts.da_riconciliare ?? unmatchedRows.length },
-    { id: 'parziali', label: 'Parziali', count: lifecycleCounts.parziale ?? partialRows.length },
-    { id: 'aperte', label: 'Aperte', count: lifecycleCounts.aperta ?? openRows.length },
-    { id: 'pagate', label: 'Pagate', count: lifecycleCounts.pagata ?? paidRows.length },
+  const alignTabs = [
+    { id: 'tutte', label: 'Tutte', count: alignedRows.length },
+    { id: 'pagate', label: 'Pagate', count: alignedRows.filter((row) => row.paid).length },
+    {
+      id: 'da_pagare',
+      label: 'Da pagare',
+      count: alignedRows.filter((row) => !row.paid && row.kind !== 'unmatched').length,
+    },
+    {
+      id: 'da_abbinare',
+      label: 'Da abbinare',
+      count: alignedRows.filter((row) => row.kind === 'unmatched' || row.kind === 'proposal').length,
+    },
   ]
-
-  function renderInvoiceGrid({ title, rows, kind, emptyMessage }) {
-    const hitIds = kind === 'paid' ? paidHitIds : unpaidHitIds
-    const draft = kind === 'paid' ? paidSupplierDraft : unpaidSupplierDraft
-    const setDraft = kind === 'paid' ? setPaidSupplierDraft : setUnpaidSupplierDraft
-    const hit = kind === 'paid' ? paidSupplierHit : unpaidSupplierHit
-    return (
-      <section className="card fatture-panel banca-fit-panel">
-        <div className="banca-recon-panel-head">
-          <div>
-            <h2 className="fatture-panel-title">{title}</h2>
-          </div>
-          <form
-            className="banca-recon-supplier-search"
-            onSubmit={(e) => {
-              e.preventDefault()
-              cercaFornitoreInLista(kind === 'paid' ? 'paid' : 'unpaid')
-            }}
-          >
-            <label className="banca-recon-supplier-search-label">
-              Cerca fornitore
-              <input
-                className="form-control"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder="es. Fatano, Metro…"
-                autoComplete="off"
-              />
-            </label>
-            <button type="submit" className="btn btn-primary btn-sm">
-              Cerca
-            </button>
-            {hit ? (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => {
-                  setDraft('')
-                  if (kind === 'paid') setPaidSupplierHit('')
-                  else setUnpaidSupplierHit('')
-                  setSupplierSearchNote('')
-                  setSupplierSearchScope('')
-                }}
-              >
-                Pulisci
-              </button>
-            ) : null}
-          </form>
-        </div>
-        {supplierSearchNote && supplierSearchScope === (kind === 'paid' ? 'paid' : 'unpaid') ? (
-          <p className="fatture-note banca-recon-supplier-hit-note">{supplierSearchNote}</p>
-        ) : null}
-        <WorkbookGrid
-          title={title}
-          sheetLabel={`${rows.length} doc.`}
-          columns={BANK_INVOICE_STATUS_COLUMNS}
-          rows={rows}
-          cellValue={bankInvoiceStatusCellValue}
-          emptyMessage={emptyMessage}
-          gridClassName="banca-fit-grid"
-          rowKey={(row) => `${kind}-${row.invoice_id}`}
-          getRowId={(row) =>
-            kind === 'paid' ? `banca-recon-paid-${row.invoice_id}` : `banca-recon-open-${row.invoice_id}`
-          }
-          getRowClassName={(row) =>
-            [
-              kind === 'paid' || invoiceIsAligned(row) ? 'banca-recon-row-ok' : 'banca-recon-row-open',
-              hitIds.has(String(row.invoice_id)) ? 'banca-recon-supplier-hit' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')
-          }
-          totals={
-            rows.length
-              ? {
-                  total: rows.reduce((a, r) => a + (Number(r.total) || 0), 0),
-                  amount_paid: rows.reduce((a, r) => a + (Number(r.amount_paid) || 0), 0),
-                  residuo: rows.reduce((a, r) => a + (Number(r.residuo) || 0), 0),
-                }
-              : null
-          }
-          totalsLabel={(colId, totals) => {
-            if (colId === 'supplier_name') return 'TOTALI'
-            if (colId === 'total') return eur(totals?.total)
-            if (colId === 'amount_paid') return eur(totals?.amount_paid)
-            if (colId === 'residuo') return eur(totals?.residuo)
-            return ''
-          }}
-        />
-      </section>
-    )
-  }
-
-  function renderMovementInbox({ title, note, rows, showConfirmAll }) {
-    return (
-      <section className="card fatture-panel banca-fit-panel">
-        <h2 className="fatture-panel-title">{title}</h2>
-        {note ? (
-          <p className="fatture-note" style={{ marginBottom: '0.75rem' }}>
-            {note}
-          </p>
-        ) : null}
-        {showConfirmAll ? (
-          <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={loading || agentBusy || busyId != null || !proposalRows.length}
-              onClick={() => void confirmAllProbable()}
-            >
-              {busyId === 'all' ? 'Confermo…' : 'Conferma tutte le proposte'}
-            </button>
-          </div>
-        ) : null}
-        <WorkbookGrid
-          title={title}
-          sheetLabel={`${rows.length} righe`}
-          columns={BANK_RECON_COLUMNS}
-          rows={rows}
-          cellValue={bankReconCellValue}
-          emptyMessage="Niente in questa coda."
-          gridClassName="banca-fit-grid"
-          rowKey={(row, idx) => row?.movement?.id || idx}
-          totals={{
-            amount: rows.reduce((acc, row) => acc + (Number(row?.movement?.amount) || 0), 0),
-            difference: rows.reduce(
-              (acc, row) => acc + (Number(row?.suggested_invoice?.difference) || 0),
-              0,
-            ),
-          }}
-          totalsLabel={(colId, totals) => {
-            if (colId === 'date') return 'TOTALI'
-            if (colId === 'amount') return eur(totals?.amount)
-            if (colId === 'difference') return eur(totals?.difference)
-            return ''
-          }}
-          actionsHeader="Azioni"
-          renderActions={(row) => {
-            if (typeof row?.movement?.id !== 'number') return null
-            const canConfirm = Boolean(row?.suggested_invoice?.invoice_id)
-            return (
-              <div className="banca-recon-row-actions">
-                {canConfirm ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={busyId === row.movement.id || busyId === 'all'}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      confirmMatch(row)
-                    }}
-                  >
-                    Conferma
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={busyId === row.movement.id || busyId === 'all'}
-                  title="Non è un pagamento fornitore: togli dall’inbox"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void excludeMovement(row)
-                  }}
-                >
-                  Escludi
-                </button>
-              </div>
-            )
-          }}
-        />
-      </section>
-    )
-  }
 
   return (
     <BancaPageShell
-      title={pgRecon ? 'Riconciliazione PG · Gazza Ladra' : 'Inbox riconciliazione'}
+      title={pgRecon ? 'Riconciliazione PG · Gazza Ladra' : 'Riconciliazione fatture e banca'}
       lead={
         pgRecon
-          ? 'Estratto conto PG: importo e a favore di chi. Il numero fattura si prende dalle fatture ricevute, non dal file Pagamenti. Le spese di bonifico (0,40 e le altre commissioni) si chiudono da sole.'
+          ? 'Ogni riga tiene insieme la fattura e il movimento del conto PG. Quando è pagata, la riga è verde con la spunta.'
           : companyId
-            ? `Modello Sibill-like · ${companyName}: Enable Banking chiude le fatture da giugno; contanti/carta e pre-giugno dal file Pagamenti. Lavora le eccezioni nell’inbox.`
-            : 'Scegli la società: sync banca automatico, match ≥80 applicati, proposte 70–79 in un click.'
+            ? `${companyName}: fattura a sinistra e movimento del conto collegato a destra, sulla stessa riga. Spunta verde quando è pagata.`
+            : 'Scegli la società: fatture e movimenti dei conti collegati restano sulla stessa riga.'
       }
       actions={
         <aside className="mastrini-hero-tools" aria-label="Società riconciliazione">
@@ -3541,7 +3347,7 @@ export function BancaRiconciliazionePage() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              disabled={loading || agentBusy || !companyId || (!schedaRows.length && !pendingSuggestions.length)}
+              disabled={loading || agentBusy || !companyId || !alignedRows.length}
               title="Apre la stampa: da lì puoi salvare come PDF"
               onClick={stampaSchedaRiconciliazione}
             >
@@ -3555,18 +3361,18 @@ export function BancaRiconciliazionePage() {
       {success && <div className="alert alert-success">{success}</div>}
 
       {!companyId ? (
-        <p className="fatture-note">Seleziona una società dal menu nel banner verde per aprire l’inbox.</p>
+        <p className="fatture-note">Seleziona una società dal menu nel banner verde per aprire la riconciliazione.</p>
       ) : null}
 
       {companyId ? (
         <>
           <div className="ui-kpi-row banca-inbox-kpi">
-            {inboxTabs.map((tab) => (
+            {alignTabs.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
-                className={`ui-kpi-card banca-inbox-kpi-btn${inboxTab === tab.id ? ' is-active' : ''}`}
-                onClick={() => setInboxTab(tab.id)}
+                className={`ui-kpi-card banca-inbox-kpi-btn${alignFilter === tab.id ? ' is-active' : ''}`}
+                onClick={() => setAlignFilter(tab.id)}
               >
                 <div className="ui-kpi-card-label">{tab.label}</div>
                 <div className="ui-kpi-card-value">{tab.count ?? '—'}</div>
@@ -3579,66 +3385,143 @@ export function BancaRiconciliazionePage() {
           ) : null}
 
           {loading && !data ? (
-            <AnalisiLoadingBar active label="Aggiorno inbox riconciliazione" variant="subtle" />
+            <AnalisiLoadingBar active label="Aggiorno riconciliazione" variant="subtle" />
           ) : null}
 
           {data ? (
-            <>
-              <nav className="banca-inbox-tabs" aria-label="Code inbox">
-                {inboxTabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className={`banca-inbox-tab${inboxTab === tab.id ? ' is-active' : ''}`}
-                    onClick={() => setInboxTab(tab.id)}
-                  >
-                    {tab.label}
-                    <span className="banca-inbox-tab-count">{tab.count ?? 0}</span>
+            <section className="card fatture-panel banca-fit-panel">
+              <div className="banca-recon-panel-head">
+                <div>
+                  <h2 className="fatture-panel-title">Fatture e movimenti allineati</h2>
+                  <p className="fatture-note" style={{ margin: '0.35rem 0 0' }}>
+                    A sinistra la fattura, a destra il movimento banca. Riga verde e spunta quando è pagata.
+                  </p>
+                </div>
+                <form
+                  className="banca-recon-supplier-search"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    cercaNellaTabellaAllineata()
+                  }}
+                >
+                  <label className="banca-recon-supplier-search-label">
+                    Cerca
+                    <input
+                      className="form-control"
+                      value={alignSearchDraft}
+                      onChange={(e) => setAlignSearchDraft(e.target.value)}
+                      placeholder="es. Fatano, 384…"
+                      autoComplete="off"
+                    />
+                  </label>
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Cerca
                   </button>
-                ))}
-              </nav>
-
-              {inboxTab === 'proposte'
-                ? renderMovementInbox({
-                    title: 'Proposte da confermare (score 70–79)',
-                    note: 'Un click conferma. I match ≥80 e i bonifici multi-fattura li applica «Aggiorna inbox» / sync automatico.',
-                    rows: proposalRows,
-                    showConfirmAll: true,
-                  })
-                : null}
-              {inboxTab === 'unmatched'
-                ? renderMovementInbox({
-                    title: 'Uscite senza fattura abbinata',
-                    note: 'Abbina a mano da Movimenti oppure escludi se non è un pagamento fornitore (F24, commissioni, stipendi…).',
-                    rows: unmatchedRows,
-                    showConfirmAll: false,
-                  })
-                : null}
-              {inboxTab === 'parziali'
-                ? renderInvoiceGrid({
-                    title: 'Fatture parziali (acconti)',
-                    rows: partialRows,
-                    kind: 'unpaid',
-                    emptyMessage: 'Nessun acconto in sospeso.',
-                  })
-                : null}
-              {inboxTab === 'aperte'
-                ? renderInvoiceGrid({
-                    title: 'Fatture aperte',
-                    rows: openRows,
-                    kind: 'unpaid',
-                    emptyMessage: 'Nessuna fattura aperta: tutto allineato alla banca o al file.',
-                  })
-                : null}
-              {inboxTab === 'pagate'
-                ? renderInvoiceGrid({
-                    title: 'Fatture pagate / abbinate',
-                    rows: paidRows,
-                    kind: 'paid',
-                    emptyMessage: 'Nessuna fattura ancora pagata (banca o contanti).',
-                  })
-                : null}
-            </>
+                  {alignSearchHit ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        setAlignSearchDraft('')
+                        setAlignSearchHit('')
+                        setSupplierSearchNote('')
+                      }}
+                    >
+                      Pulisci
+                    </button>
+                  ) : null}
+                </form>
+              </div>
+              {supplierSearchNote ? (
+                <p className="fatture-note banca-recon-supplier-hit-note">{supplierSearchNote}</p>
+              ) : null}
+              {proposalRows.length ? (
+                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={loading || agentBusy || busyId != null}
+                    onClick={() => void confirmAllProbable()}
+                  >
+                    {busyId === 'all' ? 'Confermo…' : 'Conferma tutte le proposte'}
+                  </button>
+                </div>
+              ) : null}
+              <WorkbookGrid
+                title="Fatture e movimenti allineati"
+                sheetLabel={`${visibleAlignedRows.length} righe`}
+                columns={BANK_ALIGN_COLUMNS}
+                rows={visibleAlignedRows}
+                cellValue={bankAlignCellValue}
+                emptyMessage="Nessuna riga in questo filtro."
+                gridClassName="banca-fit-grid banca-align-grid"
+                actionsColWidth="6.5rem"
+                getCellTitle={(row, column) => bankAlignCellValue(row, column)}
+                rowKey={(row) => row.key}
+                getRowId={(row) => `banca-recon-align-${row.key}`}
+                getRowClassName={(row) =>
+                  [
+                    row.paid ? 'banca-recon-row-ok recon-row-paid' : 'banca-recon-row-open',
+                    alignHitIds.has(row.key) ? 'banca-recon-supplier-hit' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                }
+                totals={
+                  visibleAlignedRows.length
+                    ? {
+                        invoice_total: visibleAlignedRows.reduce((a, r) => a + (Number(r.invoice_total) || 0), 0),
+                        movement_amount: visibleAlignedRows.reduce(
+                          (a, r) => a + (Number(r.movement?.amount) || 0),
+                          0,
+                        ),
+                      }
+                    : null
+                }
+                totalsLabel={(colId, totals) => {
+                  if (colId === 'supplier_name') return 'TOTALI'
+                  if (colId === 'invoice_total') return eur(totals?.invoice_total)
+                  if (colId === 'movement_amount') return eur(totals?.movement_amount)
+                  return ''
+                }}
+                actionsHeader="Azioni"
+                renderActions={(row) => {
+                  const suggestion = row?.suggestion
+                  const movementId = suggestion?.movement?.id
+                  if (typeof movementId !== 'number' || row.paid) return null
+                  const canConfirm = Boolean(suggestion?.suggested_invoice?.invoice_id)
+                  return (
+                    <div className="banca-recon-row-actions">
+                      {canConfirm ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={busyId === movementId || busyId === 'all'}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            confirmMatch(suggestion)
+                          }}
+                        >
+                          Conferma
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={busyId === movementId || busyId === 'all'}
+                        title="Non è un pagamento fornitore: togli dall’elenco"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void excludeMovement(suggestion)
+                        }}
+                      >
+                        Escludi
+                      </button>
+                    </div>
+                  )
+                }}
+              />
+            </section>
           ) : null}
         </>
       ) : null}
