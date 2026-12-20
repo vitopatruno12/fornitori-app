@@ -2498,6 +2498,14 @@ select.form-control {
   background: #d1fae5;
 }
 
+.workbook-grid .workbook-grid-row.recon-row-file-paid .excel-cell {
+  background: #f8fafc;
+}
+
+.workbook-grid .workbook-grid-row.recon-row-file-paid:hover .excel-cell {
+  background: #f1f5f9;
+}
+
 .workbook-cell-alert,
 .suppliers-cell-alert {
   color: #b91c1c;
@@ -11869,6 +11877,16 @@ select.form-control {
 .banca-recon-row-ok .excel-cell,
 .banca-recon-row-ok .pagamenti-cell-readonly {
   background: #ecfdf5 !important;
+}
+
+.banca-recon-file-cell {
+  color: #475569 !important;
+  font-weight: 600 !important;
+}
+
+.banca-recon-row-file .excel-cell,
+.banca-recon-row-file .pagamenti-cell-readonly {
+  background: #f8fafc !important;
 }
 
 .banca-recon-row-open .excel-cell,

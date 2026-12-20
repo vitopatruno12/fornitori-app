@@ -626,26 +626,9 @@ function movementMatchesSearch(mov, query) {
 function invoiceIsAligned(row) {
   if (!row) return false
   if (row.aligned || row.paid_ok) return true
-  if (row.match_band === 'auto' || (Number(row.match_score) || 0) >= 80) return true
+  if (row?.matched_movement?.id != null) return true
   const reason = String(row.match_reason || '')
-  if (
-    [
-      'matched',
-      'numero_in_movimento',
-      'importo_in_movimento',
-      'file_contanti',
-      'file_carta',
-      'file_pagamenti',
-      'bonifico_data',
-      'pagata_contanti',
-      'score_auto',
-      'saldo_fatture',
-      'bundle_fornitore',
-    ].includes(reason)
-  ) {
-    return true
-  }
-  return false
+  return ['file_contanti', 'file_carta', 'pagata_contanti'].includes(reason)
 }
 
 const BANK_ALIGN_COLUMNS = [
@@ -654,22 +637,23 @@ const BANK_ALIGN_COLUMNS = [
     label: 'OK',
     width: 4,
     fluid: true,
-    tone: (row) => (row?.paid ? 'banca-recon-ok-cell recon-spunta-on' : 'banca-recon-open-cell'),
+    tone: (row) => (row?.checked ? 'banca-recon-ok-cell recon-spunta-on' : 'banca-recon-open-cell'),
   },
   { id: 'invoice_number', label: 'N. fattura', width: 9, fluid: true, emphasis: true },
   { id: 'supplier_name', label: 'Fornitore', width: 14, fluid: true },
   { id: 'invoice_total', label: 'Imp. fattura', width: 9, fluid: true, numeric: true },
   { id: 'movement_date', label: 'Data mov.', width: 9, fluid: true },
   { id: 'bonifico_ref', label: 'Bonifico', width: 10, fluid: true, emphasis: true },
-  { id: 'beneficiary', label: 'Beneficiario', width: 14, fluid: true },
+  { id: 'beneficiary', label: 'Beneficiario', width: 12, fluid: true },
   { id: 'movement_amount', label: 'Imp. mov.', width: 9, fluid: true, numeric: true },
   {
     id: 'esito',
     label: 'Esito',
-    width: 10,
+    width: 14,
     fluid: true,
     tone: (row) => {
-      if (row?.paid) return 'banca-recon-ok-cell'
+      if (row?.checked) return 'banca-recon-ok-cell'
+      if (row?.paid) return 'banca-recon-file-cell'
       if (row?.partial || row?.kind === 'proposal') return 'banca-recon-warn-cell'
       return 'banca-recon-open-cell'
     },
@@ -710,7 +694,8 @@ function alignedRowMatches(row, query) {
 }
 
 function alignedEsito(row) {
-  if (row?.paid) return 'Pagata'
+  if (row?.checked) return 'Pagata'
+  if (row?.paid) return 'Pagata da file'
   if (row?.partial) return 'Parziale'
   if (row?.kind === 'proposal') return 'Confermare'
   if (row?.kind === 'unmatched') return 'Solo mov.'
@@ -718,7 +703,7 @@ function alignedEsito(row) {
 }
 
 function bankAlignCellValue(row, col) {
-  if (col.id === 'ok') return row?.paid ? '✔' : '○'
+  if (col.id === 'ok') return row?.checked ? '✔' : '○'
   if (col.id === 'invoice_number') return row?.invoice_number || '—'
   if (col.id === 'supplier_name') return row?.supplier_name || '—'
   if (col.id === 'invoice_total') return row?.invoice_total == null || row?.invoice_total === '' ? '—' : eur(row.invoice_total)
@@ -747,10 +732,12 @@ function buildAlignedReconRows({ paidRows, partialRows, openRows, proposalRows, 
     const movement = inv?.matched_movement || suggestion?.movement || null
     if (movement?.id != null) usedMovements.add(String(movement.id))
     const paid = kind === 'paid' || invoiceIsAligned(inv)
+    const checked = invoiceIsAligned(inv)
     rows.push({
       key: `inv-${inv?.invoice_id}`,
       kind,
       paid,
+      checked,
       partial: kind === 'partial',
       invoice_id: inv?.invoice_id,
       invoice_number: inv?.invoice_number || '',
@@ -776,6 +763,7 @@ function buildAlignedReconRows({ paidRows, partialRows, openRows, proposalRows, 
       key: `mov-${movementId ?? rows.length}`,
       kind: inv?.invoice_id ? 'proposal' : 'unmatched',
       paid: false,
+      checked: false,
       partial: false,
       invoice_id: inv?.invoice_id || null,
       invoice_number: inv?.invoice_number || '',
@@ -2991,7 +2979,7 @@ export function BancaRiconciliazionePage() {
         setError(
           pgRecon || nextCompany === 'pg'
             ? 'Riconciliazione lenta: elenco aggiornato dall’estratto conto già salvato.'
-            : 'Riconciliazione banca lenta: elenco aggiornato dal file Pagamenti e dallo stato già salvato.',
+            : 'Riconciliazione banca lenta: elenco aggiornato dall’estratto conto e dal file Pagamenti già salvati.',
         )
       }
       setData({ ...res, suggestions_pending: true })
@@ -3305,7 +3293,7 @@ export function BancaRiconciliazionePage() {
         pgRecon
           ? 'Ogni riga tiene insieme la fattura e il movimento del conto PG. Quando è pagata, la riga è verde con la spunta.'
           : companyId
-            ? `${companyName}: fattura a sinistra e movimento del conto collegato a destra, sulla stessa riga. Spunta verde quando è pagata.`
+            ? `${companyName}: da giugno prima l’estratto conto. Fattura e movimento restano sulla stessa riga. Spunta verde con il movimento banca, oppure con contanti o carta. Il file Pagamenti resta per contanti, carta e storico.`
             : 'Scegli la società: fatture e movimenti dei conti collegati restano sulla stessa riga.'
       }
       actions={
@@ -3394,7 +3382,7 @@ export function BancaRiconciliazionePage() {
                 <div>
                   <h2 className="fatture-panel-title">Fatture e movimenti allineati</h2>
                   <p className="fatture-note" style={{ margin: '0.35rem 0 0' }}>
-                    A sinistra la fattura, a destra il movimento banca. Riga verde e spunta quando è pagata.
+                    A sinistra la fattura, a destra il movimento banca. Riga verde e spunta con il movimento banca, oppure con contanti o carta.
                   </p>
                 </div>
                 <form
@@ -3461,7 +3449,11 @@ export function BancaRiconciliazionePage() {
                 getRowId={(row) => `banca-recon-align-${row.key}`}
                 getRowClassName={(row) =>
                   [
-                    row.paid ? 'banca-recon-row-ok recon-row-paid' : 'banca-recon-row-open',
+                    row.checked
+                      ? 'banca-recon-row-ok recon-row-paid'
+                      : row.paid
+                        ? 'banca-recon-row-file recon-row-file-paid'
+                        : 'banca-recon-row-open',
                     alignHitIds.has(row.key) ? 'banca-recon-supplier-hit' : '',
                   ]
                     .filter(Boolean)
