@@ -644,12 +644,12 @@ const BANK_ALIGN_COLUMNS = [
   { id: 'invoice_total', label: 'Imp. fattura', width: 9, fluid: true, numeric: true },
   { id: 'movement_date', label: 'Data mov.', width: 9, fluid: true },
   { id: 'bonifico_ref', label: 'Bonifico', width: 10, fluid: true, emphasis: true },
-  { id: 'beneficiary', label: 'Beneficiario', width: 14, fluid: true },
+  { id: 'beneficiary', label: 'Beneficiario', width: 12, fluid: true },
   { id: 'movement_amount', label: 'Imp. mov.', width: 9, fluid: true, numeric: true },
   {
     id: 'esito',
     label: 'Esito',
-    width: 10,
+    width: 14,
     fluid: true,
     tone: (row) => {
       if (row?.checked) return 'banca-recon-ok-cell'
@@ -3382,7 +3382,7 @@ export function BancaRiconciliazionePage() {
                 <div>
                   <h2 className="fatture-panel-title">Fatture e movimenti allineati</h2>
                   <p className="fatture-note" style={{ margin: '0.35rem 0 0' }}>
-                    A sinistra la fattura, a destra il movimento banca. Riga verde e spunta quando è pagata.
+                    A sinistra la fattura, a destra il movimento banca. Riga verde e spunta con il movimento banca, oppure con contanti o carta.
                   </p>
                 </div>
                 <form
