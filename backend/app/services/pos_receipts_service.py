@@ -101,6 +101,120 @@ def _is_invoice_receipt(payment_type: Optional[str], *, payment_raw: Optional[st
         return True
     raw = (payment_raw or "").strip().upper()
     return raw == "FATTURA" or raw.startswith("FATTURA:")
+
+
+# Un preventivo da migliaia di euro gonfia il giorno: il 12 ottobre Zanardelli
+# ha 6.351,50 € tra le 8 e le 9, il 18 novembre 8.269,26 € tra le 12 e le 13.
+_QUOTE_HARD_CAP = Decimal("1000.00")
+_QUOTE_OUTLIER_MIN = Decimal("250.00")
+_QUOTE_OFF_HOURS_MIN = Decimal("200.00")
+_QUOTE_OPEN_HOUR = 8
+_QUOTE_CLOSE_HOUR = 23
+
+
+def _receipt_money(value: Any) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+
+
+def _quote_median(amounts: List[Decimal]) -> Decimal:
+    if not amounts:
+        return Decimal("0.00")
+    ordered = sorted(amounts)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return ((ordered[mid - 1] + ordered[mid]) / 2).quantize(Decimal("0.01"))
+
+
+def inflated_quote_receipt_ids(rows: Iterable[Any]) -> set:
+    """Id dei preventivi che gonfiano il totale del giorno.
+
+    Tiene i preventivi normali, anche quelli grandi di un gruppo.
+    Toglie il documento isolato da migliaia di euro e, se gli scontrini
+    fiscali sono tutti in orario, i preventivi fuori orario che non tornano
+    con il resto della giornata.
+    """
+    grouped: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for row in rows:
+        if not getattr(row, "receipt_at", None):
+            continue
+        local = receipt_rome_datetime(row.receipt_at)
+        if local is None:
+            continue
+        mid = str(getattr(row, "model_id", None) or "").strip() or "unknown"
+        key = (mid, local.date().isoformat())
+        slot = grouped.setdefault(key, {"quotes": [], "fiscal_off": Decimal("0.00"), "fiscal_by_hour": defaultdict(lambda: Decimal("0.00"))})
+        amount = _receipt_money(getattr(row, "amount_eur", 0))
+        hour = int(local.hour)
+        if _is_non_fiscal_receipt(getattr(row, "payment_type", None), payment_raw=getattr(row, "payment_raw", None)):
+            slot["quotes"].append((getattr(row, "id", None), amount, hour))
+            continue
+        if _is_invoice_receipt(getattr(row, "payment_type", None), payment_raw=getattr(row, "payment_raw", None)):
+            continue
+        slot["fiscal_by_hour"][hour] += amount
+        if hour < _QUOTE_OPEN_HOUR or hour >= _QUOTE_CLOSE_HOUR:
+            slot["fiscal_off"] += amount
+
+    inflated: set = set()
+    for slot in grouped.values():
+        quotes = [(rid, amount, hour) for rid, amount, hour in slot["quotes"] if rid is not None]
+        if not quotes:
+            continue
+        day_total = sum((amount for _rid, amount, _hour in quotes), Decimal("0.00"))
+        median = _quote_median([amount for _rid, amount, _hour in quotes])
+        for rid, amount, _hour in quotes:
+            if amount >= _QUOTE_HARD_CAP:
+                inflated.add(rid)
+                continue
+            if (
+                amount >= _QUOTE_OUTLIER_MIN
+                and median > 0
+                and amount >= (median * 8)
+                and day_total > 0
+                and amount >= (day_total * Decimal("0.35"))
+            ):
+                inflated.add(rid)
+        kept = [(rid, amount, hour) for rid, amount, hour in quotes if rid not in inflated]
+        kept_total = sum((amount for _rid, amount, _hour in kept), Decimal("0.00"))
+        by_hour: Dict[int, List[Tuple[Any, Decimal]]] = defaultdict(list)
+        for rid, amount, hour in kept:
+            by_hour[hour].append((rid, amount))
+        for hour, items in by_hour.items():
+            hour_sum = sum((amount for _rid, amount in items), Decimal("0.00"))
+            if hour_sum < Decimal("500.00") or kept_total <= 0 or hour_sum < (kept_total * Decimal("0.45")):
+                continue
+            fiscal_hour = slot["fiscal_by_hour"].get(hour, Decimal("0.00"))
+            if hour_sum <= (fiscal_hour * Decimal("1.50") + Decimal("50.00")):
+                continue
+            rid, amount = max(items, key=lambda item: item[1])
+            if amount >= _QUOTE_OUTLIER_MIN and amount >= (hour_sum * Decimal("0.50")):
+                inflated.add(rid)
+        off_hours = [
+            (rid, amount)
+            for rid, amount, hour in quotes
+            if rid not in inflated and (hour < _QUOTE_OPEN_HOUR or hour >= _QUOTE_CLOSE_HOUR)
+        ]
+        off_sum = sum((amount for _rid, amount in off_hours), Decimal("0.00"))
+        if off_sum >= _QUOTE_OFF_HOURS_MIN and slot["fiscal_off"] < Decimal("5.00"):
+            for rid, _amount in off_hours:
+                inflated.add(rid)
+    return inflated
+
+
+def repair_inflated_quote_receipts(db: Session) -> Dict[str, Any]:
+    """Toglie dai totali i preventivi già salvati con importo gonfiato."""
+    rows = db.query(PosReceipt).filter(PosReceipt.is_void == 0).all()
+    inflated = inflated_quote_receipt_ids(rows)
+    voided = 0
+    for row in rows:
+        if row.id in inflated and int(row.is_void or 0) == 0:
+            row.is_void = 1
+            voided += 1
+    if voided:
+        db.commit()
+    return {"ok": True, "voided": voided}
+
+
 _DATE_HEADERS = (
     "dataora",
     "data_ora",
@@ -820,7 +934,9 @@ def load_pos_daily_incasso(
         }
     )
     seen_external: set = set()
-    for r in q.all():
+    loaded = q.all()
+    inflated_quotes = inflated_quote_receipt_ids(loaded)
+    for r in loaded:
         if not r.receipt_at:
             continue
         # Evita doppi conteggi se lo stesso scontrino esiste con store_key diversi
@@ -829,6 +945,8 @@ def load_pos_daily_incasso(
         if dedupe_key in seen_external:
             continue
         seen_external.add(dedupe_key)
+        if r.id in inflated_quotes:
+            continue
         sk = (r.store_key or "").strip()
         if allowed_store_keys and sk and sk not in allowed_store_keys:
             continue
@@ -939,7 +1057,8 @@ def ingest_receipt_dicts(db: Session, items: Iterable[Dict[str, Any]]) -> Dict[s
             }
         )
     stats = upsert_receipts(db, rows) if rows else {"inserted": 0, "updated": 0, "skipped_void": 0}
-    return {"ok": True, "parsed": len(rows), "skipped": skipped, **stats}
+    repaired = repair_inflated_quote_receipts(db) if rows else {"ok": True, "voided": 0}
+    return {"ok": True, "parsed": len(rows), "skipped": skipped, "quote_repair": repaired, **stats}
 
 
 def sync_from_easyretail_gdb(
@@ -1034,7 +1153,18 @@ def payment_summary(
         }
     )
 
-    for r in q.all():
+    loaded = q.all()
+    inflated_quotes = inflated_quote_receipt_ids(loaded)
+    seen_external: set = set()
+    for r in loaded:
+        ext = (r.external_id or "").strip()
+        mid_r = (r.model_id or "").strip() or "unknown"
+        dedupe_key = (mid_r, ext) if ext else (mid_r, r.id)
+        if dedupe_key in seen_external:
+            continue
+        seen_external.add(dedupe_key)
+        if r.id in inflated_quotes:
+            continue
         amount = float(r.amount_eur or 0)
         ptype = (r.payment_type or "unknown").strip() or "unknown"
         by_type[ptype] += 1

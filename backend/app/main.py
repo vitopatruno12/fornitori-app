@@ -106,6 +106,13 @@ async def lifespan(app: FastAPI):
 
         db = SessionLocal()
         try:
+            from .services.pos_receipts_service import repair_inflated_quote_receipts
+
+            repaired = repair_inflated_quote_receipts(db)
+            logger.info(
+                "Preventivi gonfiati esclusi dai totali: %s",
+                repaired.get("voided"),
+            )
             realigned = realign_all_automatic_paper_closings(db)
             logger.info(
                 "Letture automatiche riallineate agli scontrini: %s",
