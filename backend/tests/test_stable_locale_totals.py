@@ -1,7 +1,14 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from app.services.paper_closing_overrides import align_automatic_lettura
+from datetime import date
+
+from app.services.paper_closing_overrides import (
+    align_automatic_lettura,
+    get_paper_override,
+    realign_automatic_paper_closings,
+    upsert_paper_closing,
+)
 from app.services.pos_receipts_service import (
     fill_payment_split,
     receipt_rome_datetime,
@@ -75,3 +82,64 @@ def test_automatic_nonzero_nc_is_kept_when_quotes_differ():
     assert aligned["nc"] == Decimal("521.17")
     assert aligned["contanti"] == Decimal("999.35")
     assert aligned["pos"] == Decimal("1887.99")
+
+
+def test_realign_rewrites_abba_zero_nc_from_receipts(tmp_path, monkeypatch):
+    path = tmp_path / "paper_closings.json"
+    monkeypatch.setenv("PAPER_CLOSINGS_PATH", str(path))
+    day = date(2026, 11, 30)
+    upsert_paper_closing(
+        "via_abba",
+        day,
+        contanti=Decimal("566.25"),
+        pos=Decimal("2553.26"),
+        nc=Decimal("0.00"),
+        fatture=Decimal("0.00"),
+    )
+
+    def fake_load(*_args, **_kwargs):
+        return {
+            day: {
+                "movimenti": 180,
+                "cash_eur": Decimal("566.25"),
+                "card_eur": Decimal("2553.26"),
+                "quote_eur": Decimal("2026.48"),
+                "quote_receipts": 210,
+                "invoice_eur": Decimal("0.00"),
+                "invoice_receipts": 0,
+            }
+        }
+
+    monkeypatch.setattr(
+        "app.services.pos_receipts_service.load_pos_daily_incasso",
+        fake_load,
+    )
+    out = realign_automatic_paper_closings(object(), activity="via_abba", model_id="model-2")
+    assert out["updated"] == 1
+    assert get_paper_override("via_abba", day)["nc"] == Decimal("2026.48")
+
+
+def test_realign_leaves_manual_zero_nc(tmp_path, monkeypatch):
+    path = tmp_path / "paper_closings.json"
+    monkeypatch.setenv("PAPER_CLOSINGS_PATH", str(path))
+    day = date(2026, 11, 30)
+    upsert_paper_closing(
+        "via_abba",
+        day,
+        contanti=Decimal("566.25"),
+        pos=Decimal("2553.26"),
+        nc=Decimal("0.00"),
+        operator=True,
+    )
+
+    def fake_load(*_args, **_kwargs):
+        raise AssertionError("la lettura manuale non va riletta dagli scontrini")
+
+    monkeypatch.setattr(
+        "app.services.pos_receipts_service.load_pos_daily_incasso",
+        fake_load,
+    )
+    out = realign_automatic_paper_closings(object(), activity="via_abba", model_id="model-2")
+    assert out["updated"] == 0
+    assert get_paper_override("via_abba", day)["nc"] == Decimal("0.00")
+
