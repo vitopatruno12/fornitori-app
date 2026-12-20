@@ -312,10 +312,13 @@ def ingest_lettura_daily(
             force_days.append(day)
             saved += 1
             continue
-        # CONTANTI/POS = scontrini; NC = preventivi; FATTURE a parte.
-        # clamp: se GDB ha ancora doppi (BIL/specchio), abbassa al livello scontrini.
+        # CONTANTI/POS/FATTURE = scontrini già in Atlas. NC resta quella della cassa,
+        # tranne quando arriva 0 e gli scontrini hanno preventivi.
+        # clamp: se GDB ha ancora doppi (BIL/specchio) e gli scontrini non ci sono ancora.
         contanti = d.get("contanti")
         pos = d.get("pos")
+        nc = d.get("nc")
+        fatture = d.get("fatture")
         try:
             from ..services.pos_receipts_service import load_pos_daily_incasso
 
@@ -344,9 +347,20 @@ def ingest_lettura_daily(
                 cash=hit.get("cash_eur"),
                 card=hit.get("card_eur"),
             )
+            aligned = paper_closing_overrides.align_automatic_lettura(
+                contanti=contanti,
+                pos=pos,
+                nc=nc,
+                fatture=fatture,
+                receipt_hit=hit,
+            )
+            contanti = aligned["contanti"]
+            pos = aligned["pos"]
+            nc = aligned["nc"]
+            fatture = aligned["fatture"]
             if str(contanti) != str(before_c) or str(pos) != str(before_p):
                 print(
-                    f"LETTURA-DAILY: clamp {act} {day} "
+                    f"LETTURA-DAILY: allinea {act} {day} "
                     f"{before_c}/{before_p} → {contanti}/{pos}",
                     flush=True,
                 )
@@ -357,13 +371,31 @@ def ingest_lettura_daily(
             day,
             contanti=contanti,
             pos=pos,
-            fatture=d.get("fatture"),
-            nc=d.get("nc"),
+            fatture=fatture,
+            nc=nc,
         )
         force_days.append(day)
         saved += 1
 
     sync = None
+    realigned = None
+    model_for_realign = (body.model_id or "").strip() or next(
+        (
+            mid
+            for mid, slug in paper_closing_overrides.MODEL_ID_TO_ACTIVITY.items()
+            if slug == act
+        ),
+        "",
+    )
+    if model_for_realign:
+        try:
+            realigned = paper_closing_overrides.realign_automatic_paper_closings(
+                db,
+                activity=act,
+                model_id=model_for_realign,
+            )
+        except Exception as exc:
+            realigned = {"ok": False, "error": str(exc)}
     if force_days:
         try:
             sync = cash_closing_sync.sync_daily_closings_to_prima_nota(
@@ -380,7 +412,7 @@ def ingest_lettura_daily(
         source="lettura-daily",
         meta={"saved": saved, "model_id": body.model_id},
     )
-    return {"ok": True, "activity": act, "saved": saved, "sync": sync}
+    return {"ok": True, "activity": act, "saved": saved, "sync": sync, "realigned": realigned}
 
 
 @router.post("/sync-gdb")

@@ -6,9 +6,16 @@ import csv
 import io
 import re
 from collections import defaultdict
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+try:
+    from zoneinfo import ZoneInfo
+
+    ROME = ZoneInfo("Europe/Rome")
+except Exception:  # pragma: no cover
+    ROME = timezone(timedelta(hours=1))
 
 from sqlalchemy.orm import Session
 
@@ -39,6 +46,53 @@ def _is_non_fiscal_receipt(payment_type: Optional[str], *, payment_raw: Optional
         # NUMERODOCUMENTO preventivo (es. 5990070900018)
         return len(raw) >= 10 and raw.isdigit()
     return False
+
+
+def receipt_rome_datetime(value: Optional[datetime]) -> Optional[datetime]:
+    """Gli scontrini sono salvati in UTC; giorno e ora di cassa sono quelli di Roma."""
+    if value is None:
+        return None
+    when = value
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(ROME)
+
+
+def rome_day_start_utc(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=ROME).astimezone(timezone.utc)
+
+
+def rome_day_end_utc(day: date) -> datetime:
+    return datetime.combine(day, time.max, tzinfo=ROME).astimezone(timezone.utc)
+
+
+def fill_payment_split(
+    payment_type: Optional[str],
+    amount: Decimal,
+    cash: Decimal,
+    card: Decimal,
+) -> Tuple[Decimal, Decimal]:
+    """Se contanti o carta sono sotto il totale scontrino, assegna la differenza al tipo dichiarato."""
+    ptype = (payment_type or "unknown").strip() or "unknown"
+    amount = Decimal(str(amount or 0)).quantize(Decimal("0.01"))
+    cash = Decimal(str(cash or 0)).quantize(Decimal("0.01"))
+    card = Decimal(str(card or 0)).quantize(Decimal("0.01"))
+    if ptype == "cash" and cash <= 0 and amount > 0:
+        cash = amount
+    elif ptype == "card" and card <= 0 and amount > 0:
+        card = amount
+    elif ptype == "mixed" and cash <= 0 and card <= 0 and amount > 0:
+        half = (amount / 2).quantize(Decimal("0.01"))
+        cash = half
+        card = (amount - half).quantize(Decimal("0.01"))
+    split = (cash + card).quantize(Decimal("0.01"))
+    gap = (amount - split).quantize(Decimal("0.01"))
+    if gap > 0:
+        if ptype == "cash" and card <= 0:
+            cash = (cash + gap).quantize(Decimal("0.01"))
+        elif ptype == "card" and cash <= 0:
+            card = (card + gap).quantize(Decimal("0.01"))
+    return cash, card
 
 
 def _is_invoice_receipt(payment_type: Optional[str], *, payment_raw: Optional[str] = None) -> bool:
@@ -575,11 +629,11 @@ def _external_ids_for_model(
     )
     if date_from is not None:
         q = q.filter(
-            PosReceipt.receipt_at >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+            PosReceipt.receipt_at >= rome_day_start_utc(date_from)
         )
     if date_to is not None:
         q = q.filter(
-            PosReceipt.receipt_at <= datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+            PosReceipt.receipt_at <= rome_day_end_utc(date_to)
         )
     return {str(x[0]).strip() for x in q.all() if x[0] is not None and str(x[0]).strip()}
 
@@ -595,8 +649,8 @@ def load_pos_visit_buckets(
     """Ritorna {(model_id|all, weekday, hour): {visits, amount}} da scontrini POS."""
     from .pos_store_catalog import POS_REVENUE_MODEL_ID, POS_REVENUE_STORE_KEYS
 
-    start = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-    end = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+    start = rome_day_start_utc(date_from)
+    end = rome_day_end_utc(date_to)
     q = (
         db.query(PosReceipt)
         .filter(PosReceipt.is_void == 0)
@@ -630,7 +684,9 @@ def load_pos_visit_buckets(
                 continue
         elif model_id == POS_REVENUE_MODEL_ID and sk and sk not in POS_REVENUE_STORE_KEYS:
             continue
-        local = r.receipt_at
+        local = receipt_rome_datetime(r.receipt_at)
+        if local is None:
+            continue
         mid = r.model_id or "unknown"
         wd = local.weekday()
         hr = local.hour
@@ -671,8 +727,8 @@ def _zanardelli_near_keys(
     copie replicate nel GDB Abba quando NUMEROPOS non le distingue (sab/dom)."""
     from .pos_store_catalog import SOURCE_EASYRETAIL, ZANARDELLI_MODEL_ID
 
-    start = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-    end = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+    start = rome_day_start_utc(date_from)
+    end = rome_day_end_utc(date_to)
     rows = (
         db.query(PosReceipt.receipt_at, PosReceipt.amount_eur)
         .filter(PosReceipt.source == SOURCE_EASYRETAIL)
@@ -686,10 +742,13 @@ def _zanardelli_near_keys(
     for when, amount in rows:
         if when is None or amount is None:
             continue
+        local = receipt_rome_datetime(when)
+        if local is None:
+            continue
         amt = Decimal(str(amount)).quantize(Decimal("0.01"))
         # slot di 3s per tollerare piccoli scarti di timestamp tra GDB
         slot = int(when.timestamp()) // max(1, window_sec)
-        keys.add((when.date().isoformat(), str(amt), slot))
+        keys.add((local.date().isoformat(), str(amt), slot))
     return keys
 
 
@@ -733,8 +792,8 @@ def load_pos_daily_incasso(
     else:
         allowed_store_keys = POS_REVENUE_STORE_KEYS
 
-    start = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-    end = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+    start = rome_day_start_utc(date_from)
+    end = rome_day_end_utc(date_to)
     q = (
         db.query(PosReceipt)
         .filter(PosReceipt.is_void == 0)
@@ -783,9 +842,12 @@ def load_pos_daily_incasso(
         if zan_near and r.amount_eur is not None:
             amt = Decimal(str(r.amount_eur)).quantize(Decimal("0.01"))
             slot = int(r.receipt_at.timestamp()) // 3
-            if (r.receipt_at.date().isoformat(), str(amt), slot) in zan_near:
+            local_near = receipt_rome_datetime(r.receipt_at)
+            near_day = local_near.date().isoformat() if local_near else r.receipt_at.date().isoformat()
+            if (near_day, str(amt), slot) in zan_near:
                 continue
-        day = r.receipt_at.date()
+        local_when = receipt_rome_datetime(r.receipt_at)
+        day = local_when.date() if local_when else r.receipt_at.date()
         amount = Decimal(str(r.amount_eur or 0)).quantize(Decimal("0.01"))
         if _is_non_fiscal_receipt(r.payment_type, payment_raw=r.payment_raw):
             by_day[day]["quote_receipts"] += 1
@@ -805,10 +867,7 @@ def load_pos_daily_incasso(
         ptype = (r.payment_type or "unknown").strip() or "unknown"
         cash = Decimal(str(r.cash_amount_eur)) if r.cash_amount_eur is not None else Decimal("0.00")
         card = Decimal(str(r.card_amount_eur)) if r.card_amount_eur is not None else Decimal("0.00")
-        if ptype == "cash" and cash <= 0 and amount > 0:
-            cash = amount
-        elif ptype == "card" and card <= 0 and amount > 0:
-            card = amount
+        cash, card = fill_payment_split(ptype, amount, cash, card)
         by_day[day]["cash_eur"] = (by_day[day]["cash_eur"] + cash).quantize(Decimal("0.01"))
         by_day[day]["card_eur"] = (by_day[day]["card_eur"] + card).quantize(Decimal("0.01"))
 
@@ -928,11 +987,9 @@ def payment_summary(
     """Riepilogo incassi contanti vs carta/POS da scontrini."""
     q = db.query(PosReceipt).filter(PosReceipt.is_void == 0)
     if date_from:
-        start = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-        q = q.filter(PosReceipt.receipt_at >= start)
+        q = q.filter(PosReceipt.receipt_at >= rome_day_start_utc(date_from))
     if date_to:
-        end = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
-        q = q.filter(PosReceipt.receipt_at <= end)
+        q = q.filter(PosReceipt.receipt_at <= rome_day_end_utc(date_to))
     if model_id and model_id not in ("all", "*", ""):
         q = q.filter(PosReceipt.model_id == model_id)
 
@@ -984,34 +1041,35 @@ def payment_summary(
         if _is_non_fiscal_receipt(r.payment_type, payment_raw=r.payment_raw):
             totals["quote_receipts"] += 1
             totals["quote_eur"] += amount
-            day_key = r.receipt_at.date().isoformat() if r.receipt_at else "unknown"
+            local_when = receipt_rome_datetime(r.receipt_at)
+            day_key = local_when.date().isoformat() if local_when else "unknown"
             by_day[day_key]["quote_eur"] += amount
             by_day[day_key]["quote_receipts"] += 1
-            if r.receipt_at:
-                by_hour[int(r.receipt_at.hour)]["quote_eur"] += amount
+            if local_when:
+                by_hour[int(local_when.hour)]["quote_eur"] += amount
             continue
         if _is_invoice_receipt(r.payment_type, payment_raw=r.payment_raw):
             totals["invoice_receipts"] += 1
             totals["invoice_eur"] += amount
-            day_key = r.receipt_at.date().isoformat() if r.receipt_at else "unknown"
+            local_when = receipt_rome_datetime(r.receipt_at)
+            day_key = local_when.date().isoformat() if local_when else "unknown"
             by_day[day_key]["invoice_eur"] += amount
             by_day[day_key]["invoice_receipts"] += 1
-            if r.receipt_at:
-                by_hour[int(r.receipt_at.hour)]["invoice_eur"] += amount
+            if local_when:
+                by_hour[int(local_when.hour)]["invoice_eur"] += amount
             continue
 
         totals["receipts"] += 1
         totals["amount_eur"] += amount
 
-        cash = float(r.cash_amount_eur) if r.cash_amount_eur is not None else 0.0
-        card = float(r.card_amount_eur) if r.card_amount_eur is not None else 0.0
-        if ptype == "cash" and cash <= 0 and amount > 0:
-            cash = amount
-        elif ptype == "card" and card <= 0 and amount > 0:
-            card = amount
-        elif ptype == "mixed" and cash <= 0 and card <= 0 and amount > 0:
-            cash = amount / 2
-            card = amount / 2
+        cash_d, card_d = fill_payment_split(
+            ptype,
+            Decimal(str(amount or 0)),
+            Decimal(str(r.cash_amount_eur or 0)),
+            Decimal(str(r.card_amount_eur or 0)),
+        )
+        cash = float(cash_d)
+        card = float(card_d)
 
         totals["cash_eur"] += cash
         totals["card_eur"] += card
@@ -1023,14 +1081,15 @@ def payment_summary(
             totals["other_eur"] += amount
 
         store_label = r.model_label or r.store_key or "unknown"
-        day_key = r.receipt_at.date().isoformat() if r.receipt_at else "unknown"
+        local_when = receipt_rome_datetime(r.receipt_at)
+        day_key = local_when.date().isoformat() if local_when else "unknown"
         for bucket in (by_store[store_label], by_day[day_key]):
             bucket["receipts"] += 1
             bucket["amount_eur"] += amount
             bucket["cash_eur"] += cash
             bucket["card_eur"] += card
-        if r.receipt_at:
-            hr = int(r.receipt_at.hour)
+        if local_when:
+            hr = int(local_when.hour)
             hb = by_hour[hr]
             hb["receipts"] += 1
             hb["movimenti"] += 1

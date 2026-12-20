@@ -399,3 +399,118 @@ def apply_paper_closing_daily(
     if not by_day:
         return by_day
     return {day: apply_paper_closing_hit(activity, day, hit or {}) for day, hit in by_day.items()}
+
+
+def _receipt_day_has_totals(hit: Optional[Dict[str, Any]]) -> bool:
+    if not hit:
+        return False
+    return bool(
+        int(hit.get("movimenti") or 0)
+        or int(hit.get("quote_receipts") or 0)
+        or int(hit.get("invoice_receipts") or 0)
+        or _dec(hit.get("cash_eur"))
+        or _dec(hit.get("card_eur"))
+        or _dec(hit.get("quote_eur"))
+        or _dec(hit.get("invoice_eur"))
+    )
+
+
+def align_automatic_lettura(
+    *,
+    contanti: Optional[Any],
+    pos: Optional[Any],
+    nc: Optional[Any],
+    fatture: Optional[Any],
+    receipt_hit: Optional[Dict[str, Any]],
+) -> Dict[str, Optional[Decimal]]:
+    """La lettura automatica segue gli scontrini già arrivati.
+
+    Contanti, POS e fatture vengono dagli scontrini. I preventivi restano quelli
+    della cassa, salvo quando la cassa manda 0 e gli scontrini hanno preventivi:
+    in quel caso lo 0 cancellerebbe l'entrata NC.
+    """
+    out_c = None if contanti is None else _dec(contanti)
+    out_p = None if pos is None else _dec(pos)
+    out_nc = None if nc is None else _dec(nc)
+    out_f = None if fatture is None else _dec(fatture)
+    if not _receipt_day_has_totals(receipt_hit):
+        return {"contanti": out_c, "pos": out_p, "nc": out_nc, "fatture": out_f}
+    hit = receipt_hit or {}
+    out_c = _dec(hit.get("cash_eur"))
+    out_p = _dec(hit.get("card_eur"))
+    out_f = _dec(hit.get("invoice_eur"))
+    quote = _dec(hit.get("quote_eur"))
+    if quote > 0 and (out_nc is None or out_nc == 0):
+        out_nc = quote
+    return {"contanti": out_c, "pos": out_p, "nc": out_nc, "fatture": out_f}
+
+
+def realign_automatic_paper_closings(
+    db: Any,
+    *,
+    activity: str,
+    model_id: str,
+) -> Dict[str, Any]:
+    """Riscrive le letture automatiche già salvate con i totali scontrino del giorno."""
+    from .pos_receipts_service import load_pos_daily_incasso
+
+    act = _activity_key(activity)
+    rows = [
+        row
+        for row in list_paper_closings(activity=act)
+        if row.get("source") == "file" and row.get("day")
+    ]
+    if not rows:
+        return {"ok": True, "updated": 0}
+    days = [_parse_day(row.get("day")) for row in rows]
+    days = [day for day in days if day is not None]
+    if not days:
+        return {"ok": True, "updated": 0}
+    by_day = load_pos_daily_incasso(
+        db,
+        date_from=min(days),
+        date_to=max(days),
+        model_id=model_id,
+        apply_paper=False,
+    )
+    updated = 0
+    for row in rows:
+        day = _parse_day(row.get("day"))
+        if day is None:
+            continue
+        hit = (by_day or {}).get(day) or {}
+        if not _receipt_day_has_totals(hit):
+            continue
+        aligned = align_automatic_lettura(
+            contanti=row.get("contanti"),
+            pos=row.get("pos"),
+            nc=row.get("nc"),
+            fatture=row.get("fatture"),
+            receipt_hit=hit,
+        )
+        def _same_amount(stored: Any, aligned_value: Optional[Decimal]) -> bool:
+            if stored is None and aligned_value is None:
+                return True
+            if stored is None or aligned_value is None:
+                return False
+            return _dec(stored) == aligned_value
+
+        same = (
+            _same_amount(row.get("contanti"), aligned["contanti"])
+            and _same_amount(row.get("pos"), aligned["pos"])
+            and _same_amount(row.get("nc"), aligned["nc"])
+            and _same_amount(row.get("fatture"), aligned["fatture"])
+        )
+        if same:
+            continue
+        upsert_paper_closing(
+            act,
+            day,
+            contanti=aligned["contanti"],
+            pos=aligned["pos"],
+            nc=aligned["nc"],
+            fatture=aligned["fatture"],
+            operator=False,
+        )
+        updated += 1
+    return {"ok": True, "updated": updated}
