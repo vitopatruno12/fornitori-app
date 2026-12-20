@@ -1775,6 +1775,28 @@ def _movement_is_non_supplier(blob: str) -> bool:
   return bool(_NON_SUPPLIER_OUT_RE.search(blob or ""))
 
 
+_POS_MERCHANT_RE = re.compile(
+  r"(?:Carta\s+\*\d+|NEXI\s+\*\d+|\*\d{4})\s+(.+)$",
+  re.IGNORECASE,
+)
+
+
+def _pos_merchant(blob: str) -> str:
+  found = _POS_MERCHANT_RE.search(re.sub(r"\s+", " ", blob or "").strip())
+  if not found:
+    return ""
+  merchant = found.group(1).strip(" -*")
+  merchant = re.sub(r"\s+(?:ITA|IT|LU|LUXEMBOURG)\s*$", "", merchant, flags=re.IGNORECASE)
+  return merchant[:80]
+
+
+def _pos_merchant_conflicts(inv: Any, blob: str) -> bool:
+  merchant = _pos_merchant(blob)
+  if not merchant:
+    return False
+  return not _supplier_on_movement(inv, merchant, merchant)
+
+
 def _pos_operation_date(blob: str) -> Optional[date]:
   found = _POS_DATE_RE.search(blob or "")
   if not found:
@@ -4152,7 +4174,7 @@ def _pick_wire_on_payment_date(
 
 _CARD_PAY_RE = re.compile(
   r"\b(?:PAGAMENTO\s+CON\s+CARTA|PAGATO\s+CON\s+CARTA|CARTA\s+DI\s+CREDITO|"
-  r"CARTE\s+DI\s+CREDITO|PAGOBANCOMAT|BANCOMAT|NEXI|ADDEBITO\s+CARTA|"
+  r"CARTE\s+DI\s+CREDITO|PAGOBANCOMAT|BANCOMAT|ADDEBITO\s+CARTA|"
   r"OPERAZIONE\s+POS|PAGAMENTO\s+POS)\b",
   re.IGNORECASE,
 )
@@ -4163,7 +4185,19 @@ def _movement_is_card_payment(blob: str) -> bool:
 
 
 def _statement_amount_hit(inv: Any, amount: Decimal) -> bool:
-  return any(abs(abs(target) - amount) <= Decimal("0.05") for target in _invoice_amount_targets(inv))
+  """Per l'estratto conta il totale o il residuo, non un acconto già registrato."""
+  total = abs(_dec(getattr(inv, "total", 0)))
+  residuo = _invoice_residuo(inv)
+  targets = [value for value in (residuo, total) if value > Decimal("0.009")]
+  return any(abs(target - amount) <= Decimal("0.05") for target in targets)
+
+
+def _cited_invoice_conflicts(inv: Any, blob: str) -> bool:
+  refs = extract_invoice_refs(blob)
+  if not refs:
+    return False
+  num = str(getattr(inv, "invoice_number", None) or "")
+  return not any(_ref_matches_number(ref, num) for ref in refs)
 
 
 def _pos_dates_close(inv: Any, mov: Any, blob: str) -> bool:
@@ -4231,7 +4265,9 @@ def match_statement_payments(
   by_cents: Dict[int, List[Any]] = {}
   for inv in pool:
     seen_cents: set[int] = set()
-    for target in _invoice_amount_targets(inv):
+    for target in (_invoice_residuo(inv), abs(_dec(getattr(inv, "total", 0)))):
+      if target <= Decimal("0.009"):
+        continue
       cents = _money_cents(target)
       if cents in seen_cents:
         continue
@@ -4271,16 +4307,22 @@ def match_statement_payments(
     sdd = _movement_is_sdd(blob)
     for inv in _invoices_for_amount(amt):
       inv_id = int(getattr(inv, "id"))
+      if _cited_invoice_conflicts(inv, blob):
+        continue
       named = _supplier_on_movement(inv, beneficiary, blob)
+      number_cited = bool(extract_invoice_refs(blob)) and not _cited_invoice_conflicts(inv, blob)
       if named and _dates_compatible(inv, mov, max_days=365):
         kind = 0
         reason = "file_carta" if pos else "matched"
-      elif pos and _pos_dates_close(inv, mov, blob) and _unique_amount(meta, amt, _pos_dates_close):
+      elif (
+        pos
+        and not _pos_merchant_conflicts(inv, blob)
+        and _pos_dates_close(inv, mov, blob)
+        and _unique_amount(meta, amt, _pos_dates_close)
+      ):
         kind = 1
         reason = "file_carta"
-      elif sdd and _sdd_dates_close(inv, mov) and _unique_amount(
-        meta, amt, lambda invoice, movement, _blob: _sdd_dates_close(invoice, movement)
-      ):
+      elif sdd and (named or number_cited) and _sdd_dates_close(inv, mov):
         kind = 2
         reason = "importo_in_movimento"
       else:

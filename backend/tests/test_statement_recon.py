@@ -98,6 +98,23 @@ def test_pos_stesso_importo_su_due_fatture_non_chiude():
   assert hits == {}
 
 
+def test_pos_di_un_altro_esercente_non_chiude_per_importo_unico():
+  inv = _inv(
+    supplier_name="L.C. Tekne S.r.l",
+    invoice_number="IT6002K0YWOWLI",
+    total=Decimal("398.99"),
+    invoice_date=date(2026, 10, 28),
+  )
+  mov = _mov(
+    amount=Decimal("398.99"),
+    movement_date=date(2026, 11, 2),
+    description="Operazione POS Eurozona Del 28.10.26 09:41 Carta *175 AMAZON* B21WR52K4 LUXEMBOURG LU",
+    causale="43//10",
+    counterparty="Operazione POS Eurozona Del 28.10.26 09:41 Carta *175",
+  )
+  assert match_statement_payments([inv], [_meta(mov)]) == {}
+
+
 def test_bonifico_senza_nome_non_chiude_per_solo_importo():
   inv = _inv(total=Decimal("1220.00"), supplier_name="CIRCOLO TENNIS", invoice_date=date(2026, 11, 3))
   mov = _mov(
@@ -109,6 +126,59 @@ def test_bonifico_senza_nome_non_chiude_per_solo_importo():
   )
   hits = match_statement_payments([inv], [_meta(mov)])
   assert hits == {}
+
+
+def test_acconto_non_abbina_la_commissione_dello_stesso_importo():
+  inv = _inv(
+    supplier_name="CARCAGNI' ANDREA",
+    invoice_number="307/2026",
+    total=Decimal("269.47"),
+    amount_paid=Decimal("4.50"),
+    payment_status="partial",
+    invoice_date=date(2026, 10, 6),
+  )
+  mov = _mov(
+    amount=Decimal("4.50"),
+    movement_date=date(2026, 10, 6),
+    description="Addebito SDD CORE Scad.06/10/2026 Imp. 4,50 Cred. NEXI Payments Spa",
+    causale="PAGAMENTI SDD",
+    counterparty="NEXI PAYMENTS",
+  )
+  assert match_statement_payments([inv], [_meta(mov)], include_paid=True) == {}
+
+
+def test_sdd_di_un_altro_creditore_non_chiude_per_importo_vicino():
+  inv = _inv(
+    supplier_name="RISTORALL S.R.L.U.",
+    invoice_number="11843/01",
+    total=Decimal("926.30"),
+    invoice_date=date(2026, 10, 26),
+  )
+  mov = _mov(
+    amount=Decimal("926.32"),
+    movement_date=date(2026, 12, 10),
+    description="Addebito SDD CORE Scad.10/12/2026 Imp. 926,32 DOLOMITI ENERGIA MERCATO SPA",
+    causale="PAGAMENTI SDD",
+    counterparty="",
+  )
+  assert match_statement_payments([inv], [_meta(mov)]) == {}
+
+
+def test_bonifico_che_cita_un_altra_fattura_non_chiude():
+  inv = _inv(
+    supplier_name="FABRIZIO MIGLIACCIO",
+    invoice_number="139",
+    total=Decimal("181.78"),
+    invoice_date=date(2026, 10, 6),
+  )
+  mov = _mov(
+    amount=Decimal("181.78"),
+    movement_date=date(2026, 10, 12),
+    description="Bonifico tramite Internet Banking *MIGLIACCIO FABRIZIO SALDO FATTURA N 140",
+    causale="",
+    counterparty="id=20261012-10 Enable Banking",
+  )
+  assert match_statement_payments([inv], [_meta(mov)]) == {}
 
 
 def test_sdd_con_nome_fornitore_chiude():
