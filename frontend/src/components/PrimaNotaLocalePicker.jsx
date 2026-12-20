@@ -27,6 +27,7 @@ export default function PrimaNotaLocalePicker({
   onCloseLocaleAccess,
   localeRegisterOpen = false,
   onSaveLocaleAccessCode,
+  onClearLocaleAccessCode,
   onDeleteCustomLocale,
   protectedSlugs = [],
   unlockedSlugs = [],
@@ -353,7 +354,7 @@ export default function PrimaNotaLocalePicker({
             </p>
           ) : (
             <p className="prima-nota-locale-panel-hint">
-              Genera un codice a 6 cifre e salvalo: chi apre questo locale dovrà inserirlo e cliccare <strong>Accedi</strong> prima di vedere il registro.
+              Il codice è facoltativo. Se lo togli, il registro si apre senza le 6 cifre.
             </p>
           )}
           <div className="prima-nota-locale-add-row">
@@ -402,6 +403,14 @@ export default function PrimaNotaLocalePicker({
               onClick={() => void onSaveLocaleAccessCode?.()}
             >
               {saveCodeBusy ? 'Salvo…' : 'Salva codice'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              disabled={saveCodeBusy || !isProtectedLocale(activeActivity)}
+              onClick={() => void onClearLocaleAccessCode?.()}
+            >
+              Togli codice
             </button>
             <button
               type="button"

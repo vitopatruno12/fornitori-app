@@ -122,6 +122,7 @@ class PrimaNotaLocalePackUpsert(BaseModel):
     label: Optional[str] = Field(None, max_length=255)
     access_code: Optional[str] = Field(None, min_length=6, max_length=6, pattern=r"^\d{6}$")
     regenerate_access_code: bool = False
+    clear_access_code: bool = False
 
 
 class PaperClosingUpsert(BaseModel):

@@ -3,7 +3,7 @@ import { fetchSuppliers } from '../services/suppliersService'
 import { fetchEntries, createEntry, updateEntry, deleteEntry, deleteEntriesForDay, deleteEntriesForRange, fetchDailySummary, fetchRangeSummary, getExportUrl, fetchPrimaNotaLinkOptions, fetchPrimaNotaAccessCode, fetchPrimaNotaLocalePacks, fetchPrimaNotaLocalePack, upsertPrimaNotaLocalePack, deletePrimaNotaLocalePack, fetchPaperClosings, upsertPaperClosing } from '../services/cashService'
 import { collectCachedCashEntries, invalidateCachePrefix } from '../offline/offlineCache.js'
 import { isOnline } from '../offline/offlineStatus.js'
-import { fetchStaffLocaleAccessCode, fetchStaffLocalePack, fetchStaffLocalePacks } from '../services/staffService'
+import { fetchStaffLocaleAccessCode, fetchStaffLocalePack, fetchStaffLocalePacks, upsertStaffLocalePack } from '../services/staffService'
 import { fetchAccounts, fetchPaymentMethods, fetchCategories } from '../services/referenceService'
 import { fetchCustomers } from '../services/customersService'
 import PrimaNotaLocalePicker from '../components/PrimaNotaLocalePicker'
@@ -639,6 +639,33 @@ export default function PrimaNotaPage({ operatorMode = false, stationId = null }
       )
     } catch (e) {
       setError(e?.message || 'Impossibile salvare il codice locale.')
+    } finally {
+      setSaveCodeBusy(false)
+    }
+  }
+
+  async function handleClearLocaleAccessCode() {
+    setSaveCodeBusy(true)
+    setError('')
+    try {
+      const staffName = resolveStaffLocaleName(activeActivity, staffLocaleSummaries)
+      if (staffName) {
+        const staffCode = await fetchStaffLocaleAccessCode(staffName)
+        const pack = await fetchStaffLocalePack(staffName, staffCode || undefined).catch(() => null)
+        if (pack) {
+          await upsertStaffLocalePack(staffName, pack.members || [], '', {
+            sections: pack.sections || [],
+            clearAccessCode: true,
+          })
+        }
+      }
+      await upsertPrimaNotaLocalePack(activeActivity, activeActivityLabel, '', { clearAccessCode: true })
+      clearStoredPrimaNotaAccessCode(activeActivity)
+      setLocaleAccessCode('')
+      await Promise.all([refreshStaffLocaleSummaries(), refreshProtectedLocaleSummaries()])
+      setSuccess(`Codice tolto da «${activeActivityLabel}». Il registro si apre senza codice.`)
+    } catch (e) {
+      setError(e?.message || 'Impossibile togliere il codice locale.')
     } finally {
       setSaveCodeBusy(false)
     }
@@ -2229,6 +2256,7 @@ export default function PrimaNotaPage({ operatorMode = false, stationId = null }
         onCloseLocaleAccess={handleCloseLocaleAccess}
         localeRegisterOpen={localeRegisterOpen}
         onSaveLocaleAccessCode={handleSaveLocaleAccessCode}
+        onClearLocaleAccessCode={handleClearLocaleAccessCode}
         onDeleteCustomLocale={handleDeleteCustomLocale}
         protectedSlugs={protectedSlugs}
         unlockedSlugs={unlockedSlugsList}

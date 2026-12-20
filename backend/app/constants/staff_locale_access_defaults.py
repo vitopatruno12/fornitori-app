@@ -5,10 +5,7 @@ from typing import Optional, Set
 from .prima_nota_staff_locale import _locale_name_key
 
 # Via Lattea / Mucche Volanti — personale postazione operativa Abba 44
-DEFAULT_STAFF_LOCALE_ACCESS_CODES = {
-    _locale_name_key("La Via Lattea"): "910689",
-    _locale_name_key("Mucche Volanti"): "910689",
-}
+DEFAULT_STAFF_LOCALE_ACCESS_CODES = {}
 
 # Codice ritirato (non più accettato).
 RETIRED_STAFF_LOCALE_ACCESS_CODES = frozenset({"050408"})

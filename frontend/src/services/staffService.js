@@ -257,6 +257,7 @@ export function upsertStaffLocalePack(localeName, members, accessCode, options =
   const code = String(accessCode || '').replace(/\D/g, '')
   if (code.length === 6) body.access_code = code
   if (options.regenerateAccessCode) body.regenerate_access_code = true
+  if (options.clearAccessCode) body.clear_access_code = true
   return apiFetch('/staff/locale-packs', {
     ...SYNC_FETCH,
     method: 'PUT',

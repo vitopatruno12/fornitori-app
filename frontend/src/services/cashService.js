@@ -53,6 +53,7 @@ export async function upsertPrimaNotaLocalePack(activitySlug, label, accessCode,
   const code = String(accessCode || '').replace(/\D/g, '')
   if (code.length === 6) body.access_code = code
   if (options.regenerateAccessCode) body.regenerate_access_code = true
+  if (options.clearAccessCode) body.clear_access_code = true
   return apiFetch('/cash/locale-packs', {
     method: 'PUT',
     body: JSON.stringify(body),

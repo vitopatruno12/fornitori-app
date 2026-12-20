@@ -13,7 +13,10 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from . import models  # noqa: F401
 from .database import Base, engine
-from .services.prima_nota_locale_service import ensure_prima_nota_locale_packs_table
+from .services.prima_nota_locale_service import (
+    clear_locale_access_codes_once,
+    ensure_prima_nota_locale_packs_table,
+)
 from .ai.module import register_ai_module
 from .routers import suppliers, deliveries, invoices, cash, price_list, dashboard, analytics, reference, customers, attachments, supplier_orders, staff, support_technicians, carriers, vne, sdi, banca, warehouse, supplier_payments, electronic_invoices, pos_receipts, whatsapp, ade, conservazione, gazza_sala
 
@@ -54,6 +57,7 @@ async def lifespan(app: FastAPI):
         _ensure_staff_documents_table()
         _ensure_staff_locale_packs_table()
         ensure_prima_nota_locale_packs_table()
+        clear_locale_access_codes_once()
         _ensure_staff_backups_table()
         _ensure_warehouse_movements_table()
         _ensure_supplier_payments_workbook_table()
