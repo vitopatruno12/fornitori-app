@@ -41,8 +41,8 @@ def save_state(path: Path, state: Dict[str, Any]) -> None:
       if not isinstance(pdata, dict):
         continue
       hashes = pdata.get("sent_hashes") or []
-      if isinstance(hashes, list) and len(hashes) > 5000:
-        pdata["sent_hashes"] = hashes[-5000:]
+      if isinstance(hashes, list) and len(hashes) > 100000:
+        pdata["sent_hashes"] = hashes[-100000:]
       profiles[pid] = pdata
   payload = {
     "profiles": profiles,

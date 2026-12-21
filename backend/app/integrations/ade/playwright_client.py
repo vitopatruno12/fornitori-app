@@ -98,6 +98,21 @@ def _looks_like_fatturapa(data: bytes) -> bool:
   )
 
 
+_DEBUG_HASH_PREFIX = re.compile(r"^([0-9a-f]{12}_)+")
+
+
+def debug_download_name(sha: str, filename: str) -> str:
+  """Nome della copia debug: un solo prefisso hash, anche se il file è già una copia."""
+  safe = re.sub(r"[^\w.\-]+", "_", filename or "fattura.xml")
+  safe = _DEBUG_HASH_PREFIX.sub("", safe) or "fattura.xml"
+  return f"{sha[:12]}_{safe}"[:180]
+
+
+def is_repeated_debug_copy(filename: str) -> bool:
+  """True se il nome ha il prefisso hash ripetuto dalle riletture precedenti."""
+  return bool(re.match(r"^([0-9a-f]{12}_){2,}", filename or ""))
+
+
 def _extract_xmls_from_bytes(data: bytes, filename: str) -> List[tuple[str, bytes]]:
   """XML singolo o ZIP con uno/più XML."""
   out: List[tuple[str, bytes]] = []
@@ -233,10 +248,11 @@ class AdePlaywrightClient:
           sede=self.profile.sede,
         )
       )
-      # salva copia debug
+      # salva copia debug una sola volta: rileggere la copia non deve moltiplicare il prefisso
       try:
-        safe = re.sub(r"[^\w.\-]+", "_", fname)[:180]
-        (self._download_dir / f"{sha[:12]}_{safe}").write_bytes(raw)
+        dest = self._download_dir / debug_download_name(sha, fname)
+        if not dest.exists():
+          dest.write_bytes(raw)
       except Exception:
         pass
 
@@ -298,6 +314,8 @@ class AdePlaywrightClient:
         if not p.is_file():
           continue
         if p.suffix.lower() not in (".xml", ".zip", ".p7m"):
+          continue
+        if is_repeated_debug_copy(p.name):
           continue
         try:
           age_days = (time.time() - p.stat().st_mtime) / 86400.0

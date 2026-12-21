@@ -185,7 +185,7 @@ def _available_ids() -> set[str]:
 
 def _profile_timeout_sec() -> int:
   try:
-    return max(180, min(2400, int(os.getenv("ADE_PROFILE_TIMEOUT_SEC") or "900")))
+    return max(180, min(7200, int(os.getenv("ADE_PROFILE_TIMEOUT_SEC") or "900")))
   except ValueError:
     return 900
 

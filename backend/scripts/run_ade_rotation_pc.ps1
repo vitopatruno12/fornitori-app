@@ -43,7 +43,7 @@ if (-not (Test-Path -LiteralPath $Profiles)) {
 }
 
 $env:ADE_PROFILES_PATH = $Profiles
-$env:ADE_PROFILE_TIMEOUT_SEC = "900"
+$env:ADE_PROFILE_TIMEOUT_SEC = "5400"
 # Il .env punta ancora alle cartelle di un altro utente Windows: da qui non si possono creare.
 $env:ADE_XML_DROP_DIR = Join-Path $Backend "uploads\ade"
 $env:ADE_DEBUG_DIR = Join-Path $Backend "uploads\ade_debug"
